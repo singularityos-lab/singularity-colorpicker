@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 
 [ModuleInit]
 public void peas_register_types (TypeModule module) {
@@ -89,7 +89,7 @@ namespace Singularity.Apps.ColorPicker {
             if (monitor != null) monitor.cancel ();
         }
 
-        public Gtk.Widget? get_settings_widget () {
+        public Sit.Widget? get_settings_widget () {
             if (settings == null) return null;
             var list = new ListBox ();
             list.selection_mode = SelectionMode.NONE;
@@ -196,7 +196,7 @@ namespace Singularity.Apps.ColorPicker {
         public string icon_name { get { return "color-select-symbolic"; } }
         public Singularity.WidgetSize[] supported_sizes { get { return sizes; } }
 
-        public Gtk.Widget create_instance (string instance_id, Singularity.WidgetSize size, Variant? config) {
+        public Sit.Widget create_instance (string instance_id, Singularity.WidgetSize size, Variant? config) {
             return new RecentColors (plugin, size.h, false);
         }
     }

@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 
 namespace Singularity.Apps.ColorPicker {
 
@@ -237,11 +237,11 @@ namespace Singularity.Apps.ColorPicker {
             }
         }
 
-        public string window_kind (Gtk.Window w) {
+        public string window_kind (Sit.Window w) {
             return (w is ColorPickerWindow) ? "colorpicker" : "";
         }
 
-        public Variant save_window (Gtk.Window w) {
+        public Variant save_window (Sit.Window w) {
             return ((ColorPickerWindow) w).save_migration ();
         }
 
@@ -254,7 +254,7 @@ namespace Singularity.Apps.ColorPicker {
             return list;
         }
 
-        public async Gtk.Window? rebuild_window (string kind, Variant data) throws Error {
+        public async Sit.Window? rebuild_window (string kind, Variant data) throws Error {
             if (kind != "colorpicker") return null;
             foreach (var old in get_windows ().copy ()) {
                 if (old is ColorPickerWindow) old.destroy ();

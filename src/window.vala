@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Apps.ColorPicker {
@@ -1218,7 +1218,7 @@ namespace Singularity.Apps.ColorPicker {
         }
 
         private void report_error (string title, string message) {
-            var dlg = new ConfirmDialog ((Gtk.Application) application, title, "dialog-error-symbolic",
+            var dlg = new ConfirmDialog ((Sit.Application) application, title, "dialog-error-symbolic",
                 message, _("OK"), ConfirmDialog.ActionStyle.SUGGESTED);
             dlg.transient_for = this;
             dlg.modal = true;
@@ -1283,7 +1283,7 @@ namespace Singularity.Apps.ColorPicker {
 
         private void report_pick_error (PickError e) {
             if (e is PickError.CANCELLED) return;
-            var dlg = new ConfirmDialog ((Gtk.Application) application, _("Could Not Pick a Color"), "dialog-error-symbolic",
+            var dlg = new ConfirmDialog ((Sit.Application) application, _("Could Not Pick a Color"), "dialog-error-symbolic",
                 e.message, _("OK"), ConfirmDialog.ActionStyle.SUGGESTED);
             dlg.transient_for = this;
             dlg.modal = true;
@@ -1291,7 +1291,7 @@ namespace Singularity.Apps.ColorPicker {
         }
 
         public void enter_color () {
-            var dlg = new ConfirmDialog ((Gtk.Application) application, _("Enter a Color"), null,
+            var dlg = new ConfirmDialog ((Sit.Application) application, _("Enter a Color"), null,
                 _("A hex code, a CSS color such as rgb(), hsl(), lab() or oklch(), or a color name."), _("Use Color"), ConfirmDialog.ActionStyle.SUGGESTED);
             dlg.transient_for = this;
             dlg.modal = true;
@@ -1372,7 +1372,7 @@ namespace Singularity.Apps.ColorPicker {
 
         private void confirm_clear () {
             if (history.items.size == 0) return;
-            var dlg = new ConfirmDialog ((Gtk.Application) application, _("Clear History?"), "user-trash-symbolic",
+            var dlg = new ConfirmDialog ((Sit.Application) application, _("Clear History?"), "user-trash-symbolic",
                 _("All %d saved colors are removed. This cannot be undone.").printf (history.items.size), _("Clear"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             dlg.modal = true;
