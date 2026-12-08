@@ -128,7 +128,7 @@ namespace Singularity.Apps.ColorPicker {
                     copy (c);
                     send_notification (_("Color Copied"), format (c));
                 } catch (PickError e) {
-                    if (!(e is PickError.CANCELLED)) send_notification (_("Could Not Pick a Color"), e.message);
+                    if (!(e is PickError.CANCELLED)) send_notification (_("Can't Pick a Color"), e.message);
                 }
             });
         }
@@ -243,7 +243,7 @@ namespace Singularity.Apps.ColorPicker {
             grid.vexpand = true;
             append (grid);
 
-            empty = new Label (_("Colors you pick appear here"));
+            empty = new Label (_("No colors picked"));
             empty.add_css_class ("dim-label");
             empty.wrap = true;
             empty.justify = Justification.CENTER;

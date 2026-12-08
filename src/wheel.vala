@@ -239,7 +239,7 @@ namespace Singularity.Apps.ColorPicker {
             small.set_font_description (Pango.FontDescription.from_string ("Sans 11"));
             small.set_width ((w - 32) * Pango.SCALE);
             small.set_ellipsize (Pango.EllipsizeMode.END);
-            small.set_text (_("Normal text should be easy to read on this background."), -1);
+            small.set_text (_("Normal text is readable on this background."), -1);
             int sw, sh;
             small.get_pixel_size (out sw, out sh);
             double top = (h - lh - sh - 4) / 2.0;

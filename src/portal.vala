@@ -12,7 +12,7 @@ namespace Singularity.Apps.ColorPicker {
 
         public Color parse_response (uint32 code, Variant results) throws PickError {
             if (code == 1) throw new PickError.CANCELLED ("cancelled");
-            if (code != 0) throw new PickError.UNSUPPORTED (_("The desktop portal could not pick a color on this system."));
+            if (code != 0) throw new PickError.UNSUPPORTED (_("The desktop portal failed to pick a color."));
             var color = results.lookup_value ("color", new VariantType ("(ddd)"));
             if (color == null) throw new PickError.FAILED (_("The desktop portal did not return a color."));
             double r, g, b;
@@ -24,7 +24,7 @@ namespace Singularity.Apps.ColorPicker {
         public PickError map_dbus_error (Error e) {
             if (e is DBusError.SERVICE_UNKNOWN || e is DBusError.NAME_HAS_NO_OWNER || e is DBusError.UNKNOWN_METHOD
                 || e is DBusError.UNKNOWN_INTERFACE || e is DBusError.UNKNOWN_OBJECT || e is DBusError.NOT_SUPPORTED) {
-                return new PickError.UNSUPPORTED (_("No screen color picker is available: the desktop portal on this system does not support picking colors."));
+                return new PickError.UNSUPPORTED (_("The desktop portal on this system does not support picking colors."));
             }
             return new PickError.FAILED (e.message);
         }

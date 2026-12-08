@@ -668,7 +668,7 @@ namespace Singularity.Apps.ColorPicker {
             history_box.row_spacing = 8;
             history_box.homogeneous = true;
             inner.append (history_box);
-            history_empty = new Label (_("Colors you pick appear here."));
+            history_empty = new Label (_("No colors picked."));
             history_empty.add_css_class ("dim-label");
             history_empty.xalign = 0;
             inner.append (history_empty);
@@ -1030,7 +1030,7 @@ namespace Singularity.Apps.ColorPicker {
                     if (file != null) load_image_file (file, null, false);
                 } catch (Error e) {
                     if (!(e is DialogError.DISMISSED) && !(e is DialogError.CANCELLED)) {
-                        report_error (_("Could Not Open the Image"), e.message);
+                        report_error (_("Can't Open the Image"), e.message);
                     }
                 }
             });
@@ -1054,7 +1054,7 @@ namespace Singularity.Apps.ColorPicker {
                         image_stack.visible_child_name = "empty";
                         return;
                     }
-                    report_error (_("Could Not Open the Image"), _("%s could not be read as an image: %s").printf (file.get_basename (), e.message));
+                    report_error (_("Can't Open the Image"), _("%s is not a readable image: %s").printf (file.get_basename (), e.message));
                 }
             });
         }
@@ -1072,7 +1072,7 @@ namespace Singularity.Apps.ColorPicker {
                 }
                 set_image (img);
             } catch (Error e) {
-                report_error (_("Could Not Use the Image"), e.message);
+                report_error (_("Can't Use the Image"), e.message);
             }
         }
 
@@ -1189,7 +1189,7 @@ namespace Singularity.Apps.ColorPicker {
                     file = dlg.save.end (res);
                 } catch (Error e) {
                     if (!(e is DialogError.DISMISSED) && !(e is DialogError.CANCELLED)) {
-                        report_error (_("Could Not Export the Palette"), e.message);
+                        report_error (_("Can't Export the Palette"), e.message);
                     }
                     return;
                 }
@@ -1212,7 +1212,7 @@ namespace Singularity.Apps.ColorPicker {
                     settings.set_string ("export-format", format.id ());
                     show_toast (_("Exported %s").printf (file.get_basename ()));
                 } catch (Error e) {
-                    report_error (_("Could Not Export the Palette"), e.message);
+                    report_error (_("Can't Export the Palette"), e.message);
                 }
             });
         }
@@ -1283,7 +1283,7 @@ namespace Singularity.Apps.ColorPicker {
 
         private void report_pick_error (PickError e) {
             if (e is PickError.CANCELLED) return;
-            var dlg = new ConfirmDialog ((Sit.Application) application, _("Could Not Pick a Color"), "dialog-error-symbolic",
+            var dlg = new ConfirmDialog ((Sit.Application) application, _("Can't Pick a Color"), "dialog-error-symbolic",
                 e.message, _("OK"), ConfirmDialog.ActionStyle.SUGGESTED);
             dlg.transient_for = this;
             dlg.modal = true;
@@ -1316,7 +1316,7 @@ namespace Singularity.Apps.ColorPicker {
                 sw.visible = c != null;
                 if (c != null) sw.color = c;
                 if (entry.text.strip () == "") hint.label = _("For example #3584e4, rgb(53 132 228) or tomato");
-                else if (c == null) hint.label = _("This is not a color this app understands.");
+                else if (c == null) hint.label = _("Unrecognized color.");
                 else hint.label = Formatter.format (c, Format.RGB);
             };
             entry.entry_changed.connect (() => validate ());
@@ -1373,7 +1373,7 @@ namespace Singularity.Apps.ColorPicker {
         private void confirm_clear () {
             if (history.items.size == 0) return;
             var dlg = new ConfirmDialog ((Sit.Application) application, _("Clear History?"), "user-trash-symbolic",
-                _("All %d saved colors are removed. This cannot be undone.").printf (history.items.size), _("Clear"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
+                _("Permanently deletes %d saved colors.").printf (history.items.size), _("Clear"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             dlg.modal = true;
             dlg.response.connect ((r) => {
