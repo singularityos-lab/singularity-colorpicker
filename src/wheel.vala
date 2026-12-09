@@ -94,16 +94,16 @@ namespace Singularity.Apps.ColorPicker {
             var keys = new EventControllerKey ();
             keys.key_pressed.connect ((keyval, code, state) => {
                 switch (keyval) {
-                    case Gdk.Key.Left:
+                    case Sit.Key.Left:
                         set_hsv (hue + 2, saturation, brightness, true);
                         return true;
-                    case Gdk.Key.Right:
+                    case Sit.Key.Right:
                         set_hsv (hue - 2, saturation, brightness, true);
                         return true;
-                    case Gdk.Key.Up:
+                    case Sit.Key.Up:
                         set_hsv (hue, saturation + 0.02, brightness, true);
                         return true;
-                    case Gdk.Key.Down:
+                    case Sit.Key.Down:
                         set_hsv (hue, saturation - 0.02, brightness, true);
                         return true;
                 }

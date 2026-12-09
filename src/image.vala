@@ -9,7 +9,7 @@ namespace Singularity.Apps.ColorPicker {
         public int source_height { get; private set; }
         public Gdk.Pixbuf pixbuf { get; private set; }
 
-        private Gee.HashMap<string, Gdk.Texture> textures = new Gee.HashMap<string, Gdk.Texture> ();
+        private Gee.HashMap<string, Sit.Texture> textures = new Gee.HashMap<string, Sit.Texture> ();
         private Gee.HashMap<int, Gee.ArrayList<PaletteColor>> palettes = new Gee.HashMap<int, Gee.ArrayList<PaletteColor>> ();
 
         private LoadedImage (Gdk.Pixbuf source, string title, string? path, int width, int height) {
@@ -54,9 +54,9 @@ namespace Singularity.Apps.ColorPicker {
             return new LoadedImage (oriented, name, local, w, h);
         }
 
-        public static LoadedImage from_texture (Gdk.Texture texture, string title) throws Error {
-            var downloader = new Gdk.TextureDownloader (texture);
-            downloader.set_format (Gdk.MemoryFormat.R8G8B8A8);
+        public static LoadedImage from_texture (Sit.Texture texture, string title) throws Error {
+            var downloader = new Sit.TextureDownloader (texture);
+            downloader.set_format (Sit.MemoryFormat.R8G8B8A8);
             size_t stride;
             var bytes = downloader.download_bytes (out stride);
             if (texture.width <= 0 || texture.height <= 0) throw new IOError.INVALID_DATA (_("The image is empty."));
@@ -77,12 +77,12 @@ namespace Singularity.Apps.ColorPicker {
             return copy;
         }
 
-        public Gdk.Texture texture (Deficiency d) {
+        public Sit.Texture texture (Deficiency d) {
             var cached = textures[d.id ()];
             if (cached != null) return cached;
             uint8[] data = pixels_copy ();
             Vision.simulate_pixels (data, pixbuf.width, pixbuf.height, pixbuf.rowstride, d);
-            var t = new Gdk.MemoryTexture (pixbuf.width, pixbuf.height, Gdk.MemoryFormat.R8G8B8A8, new Bytes (data), pixbuf.rowstride);
+            var t = new Sit.MemoryTexture (pixbuf.width, pixbuf.height, Sit.MemoryFormat.R8G8B8A8, new Bytes (data), pixbuf.rowstride);
             textures[d.id ()] = t;
             return t;
         }

@@ -40,7 +40,7 @@ namespace Singularity.Apps.ColorPicker {
             var source = SettingsSchemaSource.get_default ();
             if (source != null && source.lookup (APP_ID, true) != null) settings = new GLib.Settings (APP_ID);
             history = new History ();
-            DirUtils.create_with_parents (Path.get_dirname (history.path), 0700);
+            DirUtils.create_with_parents (GLib.Path.get_dirname (history.path), 0700);
             try {
                 monitor = File.new_for_path (history.path).monitor_file (FileMonitorFlags.NONE);
                 monitor.changed.connect ((f, other, ev) => {
@@ -111,7 +111,7 @@ namespace Singularity.Apps.ColorPicker {
 
         public void copy (Color c) {
             string text = format (c);
-            var display = Gdk.Display.get_default ();
+            var display = Sit.Display.get_default ();
             if (display != null) display.get_clipboard ().set_text (text);
             history.add (c);
         }
@@ -146,7 +146,7 @@ namespace Singularity.Apps.ColorPicker {
             var info = new DesktopAppInfo (APP_ID + ".desktop");
             if (info == null) return;
             try {
-                info.launch (null, Gdk.Display.get_default ().get_app_launch_context ());
+                info.launch (null, Sit.Display.get_default ().get_app_launch_context ());
             } catch (Error e) {
                 warning ("colorpicker plugin: %s", e.message);
             }
@@ -174,7 +174,7 @@ namespace Singularity.Apps.ColorPicker {
         private static void bind_domain () {
             try {
                 string exe = FileUtils.read_link ("/proc/self/exe");
-                string dir = Path.build_filename (Path.get_dirname (Path.get_dirname (exe)), "share", "locale");
+                string dir = GLib.Path.build_filename (GLib.Path.get_dirname (GLib.Path.get_dirname (exe)), "share", "locale");
                 Intl.bindtextdomain ("singularity-colorpicker", dir);
                 Intl.bind_textdomain_codeset ("singularity-colorpicker", "UTF-8");
             } catch (Error e) {

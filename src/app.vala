@@ -63,7 +63,7 @@ namespace Singularity.Apps.ColorPicker {
             base.startup ();
             history = new History ();
             ColorPickerIntents.install (this);
-            DirUtils.create_with_parents (Path.get_dirname (history.path), 0700);
+            DirUtils.create_with_parents (GLib.Path.get_dirname (history.path), 0700);
             try {
                 history_monitor = File.new_for_path (history.path).monitor_file (FileMonitorFlags.NONE);
                 history_monitor.changed.connect ((f, other, ev) => {
@@ -76,7 +76,7 @@ namespace Singularity.Apps.ColorPicker {
             settings = new GLib.Settings ("dev.sinty.colorpicker");
             var provider = new CssProvider ();
             provider.load_from_string (CSS);
-            StyleContext.add_provider_for_display (Gdk.Display.get_default (), provider, STYLE_PROVIDER_PRIORITY_USER + 1);
+            StyleContext.add_provider_for_display (Sit.Display.get_default (), provider, STYLE_PROVIDER_PRIORITY_USER + 1);
             var menu = new GLib.Menu ();
             var file = new GLib.Menu ();
             var f1 = new GLib.Menu ();
@@ -347,7 +347,7 @@ namespace Singularity.Apps.ColorPicker {
         string locale_dir = "/usr/share/locale";
         try {
             string exe = FileUtils.read_link ("/proc/self/exe");
-            locale_dir = Path.build_filename (Path.get_dirname (Path.get_dirname (exe)), "share", "locale");
+            locale_dir = GLib.Path.build_filename (GLib.Path.get_dirname (GLib.Path.get_dirname (exe)), "share", "locale");
         } catch (Error e) {
         }
         Intl.bindtextdomain ("singularity-colorpicker", locale_dir);

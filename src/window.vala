@@ -88,7 +88,7 @@ namespace Singularity.Apps.ColorPicker {
             vision = Deficiency.from_id (settings.get_string ("vision"));
             set_default_size (1000, 780);
             set_title (_("Color Picker"));
-            state_path = Path.build_filename (Environment.get_user_config_dir (), "singularity", "colorpicker.ini");
+            state_path = GLib.Path.build_filename (Environment.get_user_config_dir (), "singularity", "colorpicker.ini");
             bool has_state = moved != null ? adopt_state (moved) : load_state ();
 
             stack = new Stack ();
@@ -205,11 +205,11 @@ namespace Singularity.Apps.ColorPicker {
             wp.title = _("Palette from an Image");
             wp.subtitle = _("Take the dominant colors of a picture, or drop one anywhere in this window.");
             wp.is_section = true;
-            var ctrl = Gdk.ModifierType.CONTROL_MASK;
+            var ctrl = Sit.ModifierType.CONTROL_MASK;
             wp.add_action_with_caption ("image-x-generic", _("Open an Image"), _("Choose a photo, a screenshot or any picture"),
-                accelerator_get_label (Gdk.Key.o, ctrl), () => open_image ());
+                accelerator_get_label (Sit.Key.o, ctrl), () => open_image ());
             wp.add_action_with_caption ("edit-paste", _("Paste an Image"), _("Use a picture you copied"),
-                accelerator_get_label (Gdk.Key.v, ctrl | Gdk.ModifierType.ALT_MASK), () => paste_image ());
+                accelerator_get_label (Sit.Key.v, ctrl | Sit.ModifierType.ALT_MASK), () => paste_image ());
             image_stack.add_named (wp, "empty");
             image_stack.add_named (build_image_loaded (), "loaded");
             return image_stack;
@@ -693,7 +693,7 @@ namespace Singularity.Apps.ColorPicker {
                 else apply_color (c, true);
             });
             var right = new GestureClick ();
-            right.button = Gdk.BUTTON_SECONDARY;
+            right.button = Sit.BUTTON_SECONDARY;
             right.pressed.connect ((n, x, y) => chip_menu (b, c, x, y));
             b.add_controller (right);
             var press = new GestureLongPress ();
@@ -830,7 +830,7 @@ namespace Singularity.Apps.ColorPicker {
         private void update_contrast () {
             preview.foreground = current;
             preview.background = contrast_bg;
-            var rgba = Gdk.RGBA ();
+            var rgba = Sit.RGBA ();
             rgba.red = (float) contrast_bg.r;
             rgba.green = (float) contrast_bg.g;
             rgba.blue = (float) contrast_bg.b;
@@ -1001,7 +1001,7 @@ namespace Singularity.Apps.ColorPicker {
         }
 
         private string pasted_path () {
-            return Path.build_filename (Environment.get_user_cache_dir (), "singularity", "colorpicker", "pasted.png");
+            return GLib.Path.build_filename (Environment.get_user_cache_dir (), "singularity", "colorpicker", "pasted.png");
         }
 
         private bool restore_image () {
@@ -1019,7 +1019,7 @@ namespace Singularity.Apps.ColorPicker {
             dlg.title = _("Open an Image");
             var filter = new FileFilter ();
             filter.name = _("Images");
-            filter.add_pixbuf_formats ();
+            filter.add_image_formats ();
             var filters = new GLib.ListStore (typeof (FileFilter));
             filters.append (filter);
             dlg.filters = filters;
@@ -1059,7 +1059,7 @@ namespace Singularity.Apps.ColorPicker {
             });
         }
 
-        private void load_texture (Gdk.Texture texture) {
+        private void load_texture (Sit.Texture texture) {
             load_serial++;
             try {
                 var img = LoadedImage.from_texture (texture, _("Pasted Image"));
@@ -1079,7 +1079,7 @@ namespace Singularity.Apps.ColorPicker {
         private void paste_image () {
             var cb = get_clipboard ();
             cb.read_texture_async.begin (null, (o, res) => {
-                Gdk.Texture? texture = null;
+                Sit.Texture? texture = null;
                 try {
                     texture = cb.read_texture_async.end (res);
                 } catch (Error e) {
@@ -1088,11 +1088,11 @@ namespace Singularity.Apps.ColorPicker {
                     load_texture (texture);
                     return;
                 }
-                cb.read_value_async.begin (typeof (Gdk.FileList), Priority.DEFAULT, null, (o2, res2) => {
+                cb.read_value_async.begin (typeof (Sit.FileList), Priority.DEFAULT, null, (o2, res2) => {
                     try {
                         unowned Value? v = cb.read_value_async.end (res2);
                         if (v != null) {
-                            var files = ((Gdk.FileList) v.get_boxed ()).get_files ();
+                            var files = ((Sit.FileList) v.get_boxed ()).get_files ();
                             if (files.length () > 0) {
                                 load_image_file (files.nth_data (0), null, false);
                                 return;
@@ -1106,17 +1106,17 @@ namespace Singularity.Apps.ColorPicker {
         }
 
         private void setup_drop () {
-            var drop = new DropTarget (Type.INVALID, Gdk.DragAction.COPY);
-            drop.set_gtypes ({ typeof (Gdk.FileList), typeof (Gdk.Texture) });
+            var drop = new DropTarget (Type.INVALID, Sit.DragAction.COPY);
+            drop.set_gtypes ({ typeof (Sit.FileList), typeof (Sit.Texture) });
             drop.drop.connect ((value, x, y) => {
-                if (value.holds (typeof (Gdk.FileList))) {
-                    var files = ((Gdk.FileList) value.get_boxed ()).get_files ();
+                if (value.holds (typeof (Sit.FileList))) {
+                    var files = ((Sit.FileList) value.get_boxed ()).get_files ();
                     if (files.length () == 0) return false;
                     load_image_file (files.nth_data (0), null, false);
                     return true;
                 }
-                if (value.holds (typeof (Gdk.Texture))) {
-                    load_texture ((Gdk.Texture) value.get_object ());
+                if (value.holds (typeof (Sit.Texture))) {
+                    load_texture ((Sit.Texture) value.get_object ());
                     return true;
                 }
                 return false;
@@ -1509,7 +1509,7 @@ namespace Singularity.Apps.ColorPicker {
             state.set_string ("State", "background", contrast_bg.to_hex (true));
             state.set_string ("State", "palette", harmony.id ());
             state.set_boolean ("State", "uppercase-hex", upper_hex);
-            DirUtils.create_with_parents (Path.get_dirname (state_path), 0700);
+            DirUtils.create_with_parents (GLib.Path.get_dirname (state_path), 0700);
             try {
                 state.save_to_file (state_path);
             } catch (Error e) {
