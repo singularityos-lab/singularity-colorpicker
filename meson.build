@@ -31,15 +31,6 @@ executable('singularity-colorpicker',
   install: true
 )
 
-plugin_dir = get_option('libdir') / 'singularity' / 'plugins' / 'colorpicker'
-shared_module('colorpicker',
-  files('src/color.vala', 'src/named.vala', 'src/portal.vala', 'src/wheel.vala', 'src/plugin/plugin.vala'),
-  dependencies: [gtk_dep, gee_dep, json_dep, gio_dep, dependency('gio-unix-2.0'), math_dep, libsingularity_dep, dependency('libpeas-2')],
-  install: true,
-  install_dir: plugin_dir
-)
-install_data('data/colorpicker.plugin', install_dir: plugin_dir)
-
 install_data('data/capabilities/dev.sinty.ColorPicker1.ini', 'data/capabilities/dev.sinty.Collab.Color1.ini',
   install_dir: get_option('datadir') / 'singularity' / 'capabilities'
 )
