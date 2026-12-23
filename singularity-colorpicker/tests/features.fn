@@ -106,7 +106,12 @@ fn putMany(&data num.Octets, code String, count i32) void {
     }
 }
 
-fn entryAt(list col.Vec<PaletteColor>, index i32) PaletteColor { col.At(list, index) }
+fn entryAt(list col.Vec<PaletteColor>, index i32) PaletteColor {
+    var found Option<PaletteColor> = .None
+    list.Visit(index, fn(entry PaletteColor) void capture(&found) { found = .Some(entry) })
+    const entry = found else { panic("no such palette color") }
+    entry
+}
 
 fn isEntry(list col.Vec<PaletteColor>, index i32, code String, share f64) bool {
     const entry = entryAt(list, index)
@@ -212,9 +217,18 @@ fn sameColors(a PaletteDocument, b PaletteDocument, names bool) bool {
     true
 }
 
-fn readBack(result Result<PaletteDocument, String>) PaletteDocument {
-    const document = result else { panic("the palette was not read") }
-    document
+fn readBack($result Result<PaletteDocument, String>) PaletteDocument {
+    match $result {
+        Ok(document): document
+        Err(problem): { panic(problem) }
+    }
+}
+
+fn refused($result Result<PaletteDocument, String>) bool {
+    match $result {
+        Ok(_): false
+        Err(_): true
+    }
 }
 
 test "/export/gpl" {
@@ -231,7 +245,7 @@ test "/export/gpl" {
     expect(text.Equal(other.Names.At(0), "Ocean Blue"))
     expect(text.Equal(hexAt(other.Colors, 1), "#0a141e"))
     for bad in ["", "Not a palette\n", "GIMP Palette\n300 0 0 x\n", "GIMP Palette\n12 x 3\n"] {
-        expect(ReadGpl(bad).IsErr())
+        expect(refused(ReadGpl(bad)))
     }
 }
 
@@ -291,8 +305,8 @@ test "/export/ase" {
         63, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2
     ])))
     expect(text.Equal(odd.Names.At(0), "��"))
-    expect(ReadAse(data.Slice(0, data.Len() - 9)).IsErr())
-    expect(ReadAse(textOctets("GIMP")).IsErr())
+    expect(refused(ReadAse(data.Slice(0, data.Len() - 9))))
+    expect(refused(ReadAse(textOctets("GIMP"))))
 }
 
 test "/export/css" {
@@ -310,7 +324,7 @@ test "/export/css" {
     expect(text.Equal(Slug("Sunset Beach!"), "sunset-beach"))
     expect(text.Equal(Slug("2024 photo"), "palette-2024-photo"))
     expect(text.Equal(Slug("èè"), "palette"))
-    expect(ReadCss("body { color: red; }").IsErr())
+    expect(refused(ReadCss("body { color: red; }")))
 }
 
 test "/export/json" {
@@ -327,7 +341,7 @@ test "/export/json" {
     const plain = readBack(ReadJson("{\"colors\": [\"#123456\", \"tomato\"]}"))
     expect(text.Equal(hexAt(plain.Colors, 1), "#ff6347"))
     for bad in ["[]", "{\"colors\": 3}", "{\"colors\": [\"nope\"]}", "{"] {
-        expect(ReadJson(bad).IsErr())
+        expect(refused(ReadJson(bad)))
     }
 }
 
