@@ -237,8 +237,11 @@ test "/export/gpl" {
 
 fn utf16Bytes(value String) i32 {
     var units = 1
-    for code in text.Chars(value) {
-        units += if u32.From(code) > 65535 { 2 } else { 1 }
+    const data = textOctets(value)
+    for index in range(0, data.Len(), 1) {
+        const byte = data.At(index)
+        if byte >= 128 && byte < 192 continue
+        units += 2 if byte >= 240 else 1
     }
     units * 2
 }

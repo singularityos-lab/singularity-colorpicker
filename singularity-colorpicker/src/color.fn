@@ -241,7 +241,7 @@ fn byteOf(v f64) i32 {
 
 fn hexPair(value i32) String {
     const raw = u64.From(value) else { 0 }
-    texts.PadLeft(texts.FormatUnsigned(raw, 16), 2)
+    texts.Replace(texts.PadLeft(texts.FormatUnsigned(raw, 16), 2), " ", "0")
 }
 
 fn hexValueOf(code u64) i32 {
