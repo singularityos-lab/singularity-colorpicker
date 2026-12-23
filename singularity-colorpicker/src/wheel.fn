@@ -256,6 +256,9 @@ fn wheelPixels(size i32, radius f64, brightness f64) num.Octets {
 /// Makes the wheel; the handler runs when a person changes it.
 fn NewColorWheel($changed fn() void) ColorWheel {
     const wheel = ColorWheel { Area = sit.NewDrawingArea() }
+    wheelNow.Edit(fn(&state wheelState) void {
+        state.value = WheelValue { Hue = 0.0 Saturation = 0.0 Brightness = 1.0 }
+    })
     const area = wheel.Area
     area.SetSizeRequest(240, 240)
     area.SetFocusable(true)
