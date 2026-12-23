@@ -1,0 +1,809 @@
+package main
+
+import sinty.collections as col
+import sinty.json
+import sinty.numeric as num
+import sit.gio as gio
+import std.bytes
+import std.format
+import std.json as tree
+import std.text
+import texts
+
+/// A color in sRGB with its opacity, each part from 0 to 1.
+struct Color {
+    R f64
+    G f64
+    B f64
+    A f64
+
+    fn Equals(self, other Color) bool {
+        self.HexWithAlpha() == other.HexWithAlpha()
+    }
+
+    fn Red8(self) i32 { byteOf(self.R) }
+
+    fn Green8(self) i32 { byteOf(self.G) }
+
+    fn Blue8(self) i32 { byteOf(self.B) }
+
+    /// The hex code; the opacity follows when asked for or when the color is not opaque.
+    fn ToHex(self, withAlpha bool, upper bool) String {
+        var code = "#" + hexPair(byteOf(self.R)) + hexPair(byteOf(self.G)) + hexPair(byteOf(self.B))
+        if withAlpha || (self.A < 1.0 && byteOf(self.A) < 255) { code = code + hexPair(byteOf(self.A)) }
+        if upper return gio.Utf8Strup(code)
+        code
+    }
+
+    fn Hex(self) String { self.ToHex(false, false) }
+
+    fn HexWithAlpha(self) String { self.ToHex(true, false) }
+
+    /// The hex code kept in the history: with the opacity only when it matters.
+    fn SavedHex(self) String { self.ToHex(self.A < 1.0, false) }
+
+    fn ToHsl(self) Triple {
+        const max = num.Max(self.R, num.Max(self.G, self.B))
+        const min = num.Min(self.R, num.Min(self.G, self.B))
+        const d = max - min
+        const l = (max + min) / 2.0
+        const s = if d < 0.000000000001 { 0.0 } else { d / (1.0 - num.Abs(2.0 * l - 1.0)) }
+        Triple { X = self.hueOf(max, d) Y = num.Clamp(s, 0.0, 1.0) Z = l }
+    }
+
+    fn ToHsv(self) Triple {
+        const max = num.Max(self.R, num.Max(self.G, self.B))
+        const min = num.Min(self.R, num.Min(self.G, self.B))
+        const d = max - min
+        const s = if max < 0.000000000001 { 0.0 } else { d / max }
+        Triple { X = self.hueOf(max, d) Y = s Z = max }
+    }
+
+    fn hueOf(self, max f64, d f64) f64 {
+        if d < 0.000000000001 return 0.0
+        if max == self.R return NormHue(60.0 * num.Mod((self.G - self.B) / d, 6.0))
+        if max == self.G return NormHue(60.0 * ((self.B - self.R) / d + 2.0))
+        NormHue(60.0 * ((self.R - self.G) / d + 4.0))
+    }
+
+    fn ToCmyk(self) Quad {
+        const max = num.Max(self.R, num.Max(self.G, self.B))
+        const k = 1.0 - max
+        if max < 0.000000000001 return Quad { C = 0.0 M = 0.0 Y = 0.0 K = k }
+        Quad {
+            C = (1.0 - self.R - k) / (1.0 - k)
+            M = (1.0 - self.G - k) / (1.0 - k)
+            Y = (1.0 - self.B - k) / (1.0 - k)
+            K = k
+        }
+    }
+
+    fn ToXyz(self) Triple {
+        const r = ToLinear(self.R)
+        const g = ToLinear(self.G)
+        const b = ToLinear(self.B)
+        Triple {
+            X = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b
+            Y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b
+            Z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b
+        }
+    }
+
+    fn ToLab(self) Triple {
+        const xyz = self.ToXyz()
+        const fx = labF(xyz.X / whiteX())
+        const fy = labF(xyz.Y / whiteY())
+        const fz = labF(xyz.Z / whiteZ())
+        Triple { X = 116.0 * fy - 16.0 Y = 500.0 * (fx - fy) Z = 200.0 * (fy - fz) }
+    }
+
+    fn ToLch(self) Triple {
+        const lab = self.ToLab()
+        polar(lab.X, lab.Y, lab.Z)
+    }
+
+    fn ToOklab(self) Triple {
+        LinearToOklab(ToLinear(self.R), ToLinear(self.G), ToLinear(self.B))
+    }
+
+    fn ToOklch(self) Triple {
+        const lab = self.ToOklab()
+        const lch = polar(lab.X, lab.Y, lab.Z)
+        if lch.Y < 0.0001 return Triple { X = lch.X Y = lch.Y Z = 0.0 }
+        lch
+    }
+
+    fn Luminance(self) f64 {
+        0.2126 * ToLinear(self.R) + 0.7152 * ToLinear(self.G) + 0.0722 * ToLinear(self.B)
+    }
+
+    /// The opaque color seen when this one lies over a background.
+    fn Over(self, under Color) Color {
+        if self.A >= 1.0 return NewColor(self.R, self.G, self.B, 1.0)
+        const rest = 1.0 - self.A
+        NewColor(
+            self.R * self.A + under.R * rest,
+            self.G * self.A + under.G * rest,
+            self.B * self.A + under.B * rest,
+            1.0
+        )
+    }
+
+    fn Mix(self, other Color, t f64) Color {
+        NewColor(
+            self.R + (other.R - self.R) * t,
+            self.G + (other.G - self.G) * t,
+            self.B + (other.B - self.B) * t,
+            self.A + (other.A - self.A) * t
+        )
+    }
+
+    /// The CIEDE2000 difference between two colors.
+    fn DeltaE(self, other Color) f64 {
+        const first = self.ToLab()
+        const second = other.ToLab()
+        const radian = num.Pi() / 180.0
+        const far = num.Pow(25.0, 7.0)
+        const mean = (num.Sqrt(first.Y * first.Y + first.Z * first.Z) + num.Sqrt(second.Y * second.Y + second.Z * second.Z)) / 2.0
+        const mean7 = num.Pow(mean, 7.0)
+        const g = 0.5 * (1.0 - num.Sqrt(mean7 / (mean7 + far)))
+        const a1 = first.Y * (1.0 + g)
+        const a2 = second.Y * (1.0 + g)
+        const c1 = num.Sqrt(a1 * a1 + first.Z * first.Z)
+        const c2 = num.Sqrt(a2 * a2 + second.Z * second.Z)
+        const h1 = if c1 < 0.000000001 { 0.0 } else { NormHue(num.Atan2(first.Z, a1) * 180.0 / num.Pi()) }
+        const h2 = if c2 < 0.000000001 { 0.0 } else { NormHue(num.Atan2(second.Z, a2) * 180.0 / num.Pi()) }
+        const chromatic = c1 * c2 > 0.000000001
+        const hueStep = if chromatic { shortTurn(h2 - h1) } else { 0.0 }
+        const dl = second.X - first.X
+        const dc = c2 - c1
+        const dh = 2.0 * num.Sqrt(c1 * c2) * num.Sin(hueStep * num.Pi() / 360.0)
+        const lm = (first.X + second.X) / 2.0
+        const cm = (c1 + c2) / 2.0
+        const hm = if chromatic { meanHue(h1, h2) } else { h1 + h2 }
+        const t = 1.0 - 0.17 * num.Cos((hm - 30.0) * radian) + 0.24 * num.Cos(2.0 * hm * radian) +
+            0.32 * num.Cos((3.0 * hm + 6.0) * radian) - 0.20 * num.Cos((4.0 * hm - 63.0) * radian)
+        const turn = (hm - 275.0) / 25.0
+        const theta = 30.0 * num.Exp(-(turn * turn))
+        const cm7 = num.Pow(cm, 7.0)
+        const rc = 2.0 * num.Sqrt(cm7 / (cm7 + far))
+        const square = (lm - 50.0) * (lm - 50.0)
+        const tl = dl / (1.0 + 0.015 * square / num.Sqrt(20.0 + square))
+        const tc = dc / (1.0 + 0.045 * cm)
+        const th = dh / (1.0 + 0.015 * cm * t)
+        const rt = -num.Sin(2.0 * theta * radian) * rc
+        num.Sqrt(tl * tl + tc * tc + th * th + rt * tc * th)
+    }
+
+    fn RotateHue(self, degrees f64) Color {
+        const hsl = self.ToHsl()
+        ColorFromHsl(hsl.X + degrees, hsl.Y, hsl.Z, self.A)
+    }
+}
+
+/// Three numbers of a color space, in the order of its name.
+struct Triple {
+    X f64
+    Y f64
+    Z f64
+}
+
+struct Quad {
+    C f64
+    M f64
+    Y f64
+    K f64
+}
+
+fn shortTurn(step f64) f64 {
+    if step > 180.0 return step - 360.0
+    if step < -180.0 return step + 360.0
+    step
+}
+
+fn meanHue(h1 f64, h2 f64) f64 {
+    const sum = h1 + h2
+    if num.Abs(h1 - h2) <= 180.0 return sum / 2.0
+    if sum < 360.0 return (sum + 360.0) / 2.0
+    (sum - 360.0) / 2.0
+}
+
+fn NewColor(r f64, g f64, b f64, a f64) Color {
+    Color {
+        R = num.Clamp(r, 0.0, 1.0)
+        G = num.Clamp(g, 0.0, 1.0)
+        B = num.Clamp(b, 0.0, 1.0)
+        A = num.Clamp(a, 0.0, 1.0)
+    }
+}
+
+fn Rgb8(r i32, g i32, b i32, a f64) Color {
+    NewColor(num.Real(r) / 255.0, num.Real(g) / 255.0, num.Real(b) / 255.0, a)
+}
+
+fn White() Color { NewColor(1.0, 1.0, 1.0, 1.0) }
+
+fn Black() Color { NewColor(0.0, 0.0, 0.0, 1.0) }
+
+fn ToLinear(c f64) f64 {
+    if c <= 0.04045 return c / 12.92
+    num.Pow((c + 0.055) / 1.055, 2.4)
+}
+
+fn FromLinear(c f64) f64 {
+    if c <= 0.0031308 return 12.92 * c
+    1.055 * num.Pow(c, 1.0 / 2.4) - 0.055
+}
+
+fn byteOf(v f64) i32 {
+    num.Int(num.Round(num.Clamp(v, 0.0, 1.0) * 255.0))
+}
+
+fn hexPair(value i32) String {
+    const raw = u64.From(value) else { 0 }
+    texts.PadLeft(texts.FormatUnsigned(raw, 16), 2)
+}
+
+fn hexValueOf(code u64) i32 {
+    if code >= 48 && code <= 57 return codeDistance(code, 48)
+    if code >= 97 && code <= 102 return codeDistance(code, 97) + 10
+    if code >= 65 && code <= 70 return codeDistance(code, 65) + 10
+    -1
+}
+
+fn codeDistance(code u64, from u64) i32 {
+    const digit = i32.From(code - from) else { 0 }
+    digit
+}
+
+fn ColorFromHex(value String) Option<Color> {
+    var code = texts.TrimSpace(value)
+    if text.StartsWith(code, "#") { code = texts.Slice(code, 1, text.ByteLen(code)) }
+    const length = text.ByteLen(code)
+    if length != 3 && length != 4 && length != 6 && length != 8 return .None
+    const short = length <= 4
+    var parts = col.NewVec<i32>()
+    var at u64 = 0
+    while at < length {
+        const high = hexValueOf(texts.ByteAt(code, at))
+        const low = if short { high } else { hexValueOf(texts.ByteAt(code, at + 1)) }
+        if high < 0 || low < 0 return .None
+        parts.Push(high * 16 + low)
+        at += if short { 1 } else { 2 }
+    }
+    const alpha = if parts.Len() == 4 { num.Real(col.IntAt(parts, 3)) / 255.0 } else { 1.0 }
+    .Some(Rgb8(col.IntAt(parts, 0), col.IntAt(parts, 1), col.IntAt(parts, 2), alpha))
+}
+
+fn ColorFromHsl(h f64, s f64, l f64, a f64) Color {
+    const c = (1.0 - num.Abs(2.0 * l - 1.0)) * s
+    fromSector(NormHue(h), c, l - c / 2.0, a)
+}
+
+fn ColorFromHsv(h f64, s f64, v f64, a f64) Color {
+    const c = v * s
+    fromSector(NormHue(h), c, v - c, a)
+}
+
+fn fromSector(h f64, c f64, m f64, a f64) Color {
+    const x = c * (1.0 - num.Abs(num.Mod(h / 60.0, 2.0) - 1.0))
+    if h < 60.0 return NewColor(c + m, x + m, m, a)
+    if h < 120.0 return NewColor(x + m, c + m, m, a)
+    if h < 180.0 return NewColor(m, c + m, x + m, a)
+    if h < 240.0 return NewColor(m, x + m, c + m, a)
+    if h < 300.0 return NewColor(x + m, m, c + m, a)
+    NewColor(c + m, m, x + m, a)
+}
+
+fn NormHue(h f64) f64 {
+    var n = num.Mod(h, 360.0)
+    if n < 0.0 { n += 360.0 }
+    if n >= 360.0 { n -= 360.0 }
+    n
+}
+
+fn ColorFromCmyk(c f64, m f64, y f64, k f64, a f64) Color {
+    NewColor((1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k), a)
+}
+
+fn ColorFromXyz(x f64, y f64, z f64, a f64) Color {
+    const r = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z
+    const g = -0.9692660 * x + 1.8760108 * y + 0.0415560 * z
+    const b = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z
+    NewColor(FromLinear(r), FromLinear(g), FromLinear(b), a)
+}
+
+fn whiteX() f64 { 0.95047 }
+
+fn whiteY() f64 { 1.0 }
+
+fn whiteZ() f64 { 1.08883 }
+
+fn epsilon() f64 { 216.0 / 24389.0 }
+
+fn kappa() f64 { 24389.0 / 27.0 }
+
+fn labF(t f64) f64 {
+    if t > epsilon() return num.Cbrt(t)
+    (kappa() * t + 16.0) / 116.0
+}
+
+fn ColorFromLab(l f64, la f64, lb f64, a f64) Color {
+    const fy = (l + 16.0) / 116.0
+    const fx = fy + la / 500.0
+    const fz = fy - lb / 200.0
+    const x3 = fx * fx * fx
+    const z3 = fz * fz * fz
+    const x = if x3 > epsilon() { x3 } else { (116.0 * fx - 16.0) / kappa() }
+    const y = if l > kappa() * epsilon() { fy * fy * fy } else { l / kappa() }
+    const z = if z3 > epsilon() { z3 } else { (116.0 * fz - 16.0) / kappa() }
+    ColorFromXyz(x * whiteX(), y * whiteY(), z * whiteZ(), a)
+}
+
+fn ColorFromLch(l f64, c f64, h f64, a f64) Color {
+    const angle = h * num.Pi() / 180.0
+    ColorFromLab(l, c * num.Cos(angle), c * num.Sin(angle), a)
+}
+
+fn OklabToLinear(l f64, oa f64, ob f64) Triple {
+    const lc = l + 0.3963377774 * oa + 0.2158037573 * ob
+    const mc = l - 0.1055613458 * oa - 0.0638541728 * ob
+    const sc = l - 0.0894841775 * oa - 1.2914855480 * ob
+    const l3 = lc * lc * lc
+    const m3 = mc * mc * mc
+    const s3 = sc * sc * sc
+    Triple {
+        X = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3
+        Y = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3
+        Z = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3
+    }
+}
+
+fn LinearToOklab(r f64, g f64, b f64) Triple {
+    const lc = num.Cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    const mc = num.Cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    const sc = num.Cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    Triple {
+        X = 0.2104542553 * lc + 0.7936177850 * mc - 0.0040720468 * sc
+        Y = 1.9779984951 * lc - 2.4285922050 * mc + 0.4505937099 * sc
+        Z = 0.0259040371 * lc + 0.7827717662 * mc - 0.8086757660 * sc
+    }
+}
+
+fn ColorFromOklab(l f64, oa f64, ob f64, a f64) Color {
+    const linear = OklabToLinear(l, oa, ob)
+    NewColor(FromLinear(linear.X), FromLinear(linear.Y), FromLinear(linear.Z), a)
+}
+
+fn ColorFromOklch(l f64, c f64, h f64, a f64) Color {
+    const angle = h * num.Pi() / 180.0
+    ColorFromOklab(l, c * num.Cos(angle), c * num.Sin(angle), a)
+}
+
+fn polar(l f64, x f64, y f64) Triple {
+    const c = num.Sqrt(x * x + y * y)
+    const h = if c < 0.000000001 { 0.0 } else { NormHue(num.Atan2(y, x) * 180.0 / num.Pi()) }
+    Triple { X = l Y = c Z = h }
+}
+
+enum Format {
+    Hex
+    Rgb
+    Hsl
+    Hsv
+    Cmyk
+    Lab
+    Lch
+    Oklch
+}
+
+fn AllFormats() [8]Format {
+    [Format.Hex, Format.Rgb, Format.Hsl, Format.Hsv, Format.Cmyk, Format.Lab, Format.Lch, Format.Oklch]
+}
+
+fn FormatLabel(kind Format) String {
+    match kind {
+        Hex: "Hex"
+        Rgb: "RGB"
+        Hsl: "HSL"
+        Hsv: "HSV"
+        Cmyk: "CMYK"
+        Lab: "CIELAB"
+        Lch: "LCH"
+        Oklch: "OKLCH"
+    }
+}
+
+fn FormatId(kind Format) String {
+    match kind {
+        Hex: "hex"
+        Rgb: "rgb"
+        Hsl: "hsl"
+        Hsv: "hsv"
+        Cmyk: "cmyk"
+        Lab: "lab"
+        Lch: "lch"
+        Oklch: "oklch"
+    }
+}
+
+fn FormatFromId(id String) Format {
+    for kind in AllFormats() {
+        if FormatId(kind) == id return kind
+    }
+    .Hex
+}
+
+/// Writes a number with at most some decimals and no trailing zeros.
+fn Number(value f64, decimals u32) String {
+    const p = num.Pow(10.0, f64.From(decimals))
+    var out = num.Fixed(num.Round(value * p) / p, decimals)
+    if text.Contains(out, ".") {
+        while text.EndsWith(out, "0") { out = texts.Slice(out, 0, text.ByteLen(out) - 1) }
+        if text.EndsWith(out, ".") { out = texts.Slice(out, 0, text.ByteLen(out) - 1) }
+    }
+    if out == "-0" return "0"
+    out
+}
+
+fn alphaSuffix(color Color, separator String) String {
+    if color.A < 1.0 return separator + Number(color.A, 3)
+    ""
+}
+
+fn percent(value f64, decimals u32) String {
+    Number(value * 100.0, decimals) + "%"
+}
+
+fn whole(value i32) String {
+    format.I64(i64.From(value))
+}
+
+fn FormatColor(color Color, kind Format, upperHex bool) String {
+    match kind {
+        Hex: color.ToHex(false, upperHex)
+        Rgb: {
+            const parts = whole(color.Red8()) + ", " + whole(color.Green8()) + ", " + whole(color.Blue8())
+            if color.A < 1.0 return "rgba(" + parts + ", " + Number(color.A, 3) + ")"
+            "rgb(" + parts + ")"
+        }
+        Hsl: {
+            const v = color.ToHsl()
+            "hsl(" + Number(v.X, 1) + ", " + percent(v.Y, 1) + ", " + percent(v.Z, 1) + alphaSuffix(color, ", ") + ")"
+        }
+        Hsv: {
+            const v = color.ToHsv()
+            "hsv(" + Number(v.X, 1) + ", " + percent(v.Y, 1) + ", " + percent(v.Z, 1) + alphaSuffix(color, ", ") + ")"
+        }
+        Cmyk: {
+            const v = color.ToCmyk()
+            "cmyk(" + percent(v.C, 1) + ", " + percent(v.M, 1) + ", " + percent(v.Y, 1) + ", " + percent(v.K, 1) + ")"
+        }
+        Lab: {
+            const v = color.ToLab()
+            "lab(" + Number(v.X, 2) + "% " + Number(v.Y, 2) + " " + Number(v.Z, 2) + alphaSuffix(color, " / ") + ")"
+        }
+        Lch: {
+            const v = color.ToLch()
+            "lch(" + Number(v.X, 2) + "% " + Number(v.Y, 2) + " " + Number(v.Z, 2) + alphaSuffix(color, " / ") + ")"
+        }
+        Oklch: {
+            const v = color.ToOklch()
+            "oklch(" + percent(v.X, 2) + " " + Number(v.Y, 4) + " " + Number(v.Z, 2) + alphaSuffix(color, " / ") + ")"
+        }
+    }
+}
+
+struct colorArg {
+    value f64
+    percent bool
+}
+
+fn parseArgs(body String) Option<col.Vec<colorArg>> {
+    var list = col.NewVec<colorArg>()
+    const cleaned = texts.Replace(texts.Replace(body, ",", " "), "/", " ")
+    const parts = texts.Fields(cleaned)
+    var index = 0
+    while index < parts.Len() {
+        var part = texts.Lower(parts.At(index))
+        index += 1
+        const share = text.EndsWith(part, "%")
+        if share { part = texts.Slice(part, 0, text.ByteLen(part) - 1) }
+        if !share && text.EndsWith(part, "deg") { part = texts.Slice(part, 0, text.ByteLen(part) - 3) }
+        if part == "none" { part = "0" }
+        const value = num.TryParseDouble(part) else { return .None }
+        list.Push(colorArg { value = value percent = share })
+    }
+    .Some(list)
+}
+
+fn argAt(args col.Vec<colorArg>, index i32) colorArg {
+    var found = colorArg { value = 0.0 percent = false }
+    args.Visit(index, fn(arg colorArg) void capture(&found) { found = arg })
+    found
+}
+
+fn argUnit(args col.Vec<colorArg>, index i32, scale f64) f64 {
+    const arg = argAt(args, index)
+    if arg.percent return arg.value / 100.0
+    arg.value / scale
+}
+
+fn argAlpha(args col.Vec<colorArg>, index i32) f64 {
+    if args.Len() <= index return 1.0
+    argUnit(args, index, 1.0)
+}
+
+/// Reads a hex code, a CSS color name or a color function.
+fn ParseColor(value String) Option<Color> {
+    const typed = texts.Lower(texts.TrimSpace(value))
+    if typed == "" return .None
+    match ColorFromHex(typed) {
+        Some(color): { return .Some(color) }
+        None: {}
+    }
+    match LookupColor(typed) {
+        Some(color): { return .Some(color) }
+        None: {}
+    }
+    const open = text.Find(typed, "(") else { return .None }
+    if open == 0 || !text.EndsWith(typed, ")") return .None
+    const name = texts.TrimSpace(texts.Slice(typed, 0, open))
+    const args = parseArgs(texts.Slice(typed, open + 1, text.ByteLen(typed) - 1)) else { return .None }
+    if args.Len() < 3 return .None
+    colorFromArgs(name, args)
+}
+
+fn colorFromArgs(name String, args col.Vec<colorArg>) Option<Color> {
+    const first = argAt(args, 0).value
+    const second = argAt(args, 1).value
+    const third = argAt(args, 2).value
+    const alpha = argAlpha(args, 3)
+    if name == "rgb" || name == "rgba" {
+        return .Some(NewColor(argUnit(args, 0, 255.0), argUnit(args, 1, 255.0), argUnit(args, 2, 255.0), alpha))
+    }
+    if name == "hsl" || name == "hsla" return .Some(ColorFromHsl(first, second / 100.0, third / 100.0, alpha))
+    if name == "hsv" || name == "hsb" return .Some(ColorFromHsv(first, second / 100.0, third / 100.0, alpha))
+    if name == "cmyk" {
+        if args.Len() < 4 return .None
+        const scale = if fractionsOnly(args) { 1.0 } else { 100.0 }
+        return .Some(ColorFromCmyk(
+            argUnit(args, 0, scale),
+            argUnit(args, 1, scale),
+            argUnit(args, 2, scale),
+            argUnit(args, 3, scale),
+            argAlpha(args, 4)
+        ))
+    }
+    if name == "lab" return .Some(ColorFromLab(first, second, third, alpha))
+    if name == "lch" return .Some(ColorFromLch(first, second, third, alpha))
+    if name == "oklab" return .Some(ColorFromOklab(argUnit(args, 0, 1.0), second, third, alpha))
+    if name == "oklch" return .Some(ColorFromOklch(argUnit(args, 0, 1.0), second, third, alpha))
+    .None
+}
+
+fn fractionsOnly(args col.Vec<colorArg>) bool {
+    var index = 0
+    while index < 4 {
+        const arg = argAt(args, index)
+        if arg.percent || arg.value > 1.0 return false
+        index += 1
+    }
+    true
+}
+
+fn ContrastAA() f64 { 4.5 }
+
+fn ContrastAALarge() f64 { 3.0 }
+
+fn ContrastAAA() f64 { 7.0 }
+
+fn ContrastAAALarge() f64 { 4.5 }
+
+/// The WCAG 2 contrast ratio of a text color on a background.
+fn ContrastRatio(front Color, back Color) f64 {
+    const solidBack = back.Over(White())
+    const solidFront = front.Over(solidBack)
+    const l1 = solidFront.Luminance()
+    const l2 = solidBack.Luminance()
+    (num.Max(l1, l2) + 0.05) / (num.Min(l1, l2) + 0.05)
+}
+
+fn FormatRatio(ratio f64) String {
+    Number(num.Floor(ratio * 100.0) / 100.0, 2) + ":1"
+}
+
+enum Harmony {
+    Shades
+    Tints
+    Complementary
+    Analogous
+    Triadic
+}
+
+fn AllHarmonies() [5]Harmony {
+    [Harmony.Shades, Harmony.Tints, Harmony.Complementary, Harmony.Analogous, Harmony.Triadic]
+}
+
+fn HarmonyId(kind Harmony) String {
+    match kind {
+        Shades: "shades"
+        Tints: "tints"
+        Complementary: "complementary"
+        Analogous: "analogous"
+        Triadic: "triadic"
+    }
+}
+
+fn HarmonyFromId(id String) Harmony {
+    for kind in AllHarmonies() {
+        if HarmonyId(kind) == id return kind
+    }
+    .Shades
+}
+
+fn GeneratePalette(base Color, kind Harmony, steps i32) col.Vec<Color> {
+    var out = col.NewVec<Color>()
+    match kind {
+        Shades: mixInto(&out, base, NewColor(0.0, 0.0, 0.0, base.A), steps)
+        Tints: mixInto(&out, base, NewColor(1.0, 1.0, 1.0, base.A), steps)
+        Complementary: {
+            out.Push(base)
+            out.Push(base.RotateHue(180.0))
+        }
+        Analogous: {
+            out.Push(base.RotateHue(-30.0))
+            out.Push(base)
+            out.Push(base.RotateHue(30.0))
+        }
+        Triadic: {
+            out.Push(base)
+            out.Push(base.RotateHue(120.0))
+            out.Push(base.RotateHue(240.0))
+        }
+    }
+    out
+}
+
+fn mixInto(&out col.Vec<Color>, base Color, goal Color, steps i32) void {
+    var index = 0
+    while index < steps {
+        out.Push(base.Mix(goal, num.Real(index) / num.Real(steps)))
+        index += 1
+    }
+}
+
+fn colorAt(colors col.Vec<Color>, index i32) Color {
+    var found = Black()
+    colors.Visit(index, fn(color Color) void capture(&found) { found = color })
+    found
+}
+
+fn historyLimit() i32 { 50 }
+
+/// The colors saved on disk, newest first.
+struct History {
+    Items col.Vec<Color>
+    Path String
+    LoadError Option<String>
+
+    fn load(&self) void {
+        self.Items = col.NewVec<Color>()
+        if !gio.FileTest(self.Path, gio.FileTestExists()) return
+        const raw = gio.FileGetContents(self.Path) else error {
+            self.LoadError = .Some(text.Copy(error.Message))
+            return
+        }
+        const written = texts.Lossy(raw)
+        const parsed = tree.Parse(written) else error {
+            self.LoadError = .Some(json.ErrorText(written, error))
+            return
+        }
+        const codes = savedCodes($parsed)
+        var index = 0
+        while index < codes.Len() {
+            match ColorFromHex(codes.At(index)) {
+                Some(color): { if self.Items.Len() < historyLimit() { self.Items.Push(color) } }
+                None: {}
+            }
+            index += 1
+        }
+    }
+
+    /// Reads the file again and tells whether the colors changed.
+    fn Reload(&self) bool {
+        const before = self.serialize()
+        self.load()
+        self.serialize() != before
+    }
+
+    fn serialize(self) String {
+        var out = ""
+        self.Items.Each(fn(index i32, color Color) void capture(&out) {
+            discard index
+            out = out + color.SavedHex() + " "
+        })
+        out
+    }
+
+    fn Save(self) bool {
+        var writer = json.NewWriter(true)
+        writer.BeginArray()
+        self.Items.Each(fn(index i32, color Color) void capture(&writer) {
+            discard index
+            writer.AddStringValue(color.SavedHex())
+        })
+        writer.EndArray()
+        discard gio.MkdirWithParents(gio.PathDirname(self.Path), 448)
+        gio.FileSetContents(self.Path, bytes.FromText(writer.Text())) else error {
+            gio.Warning("singularity-colorpicker", "colorpicker: " + error.Message)
+            return false
+        }
+        true
+    }
+
+    fn removeColor(&self, color Color) void {
+        var index = 0
+        while index < self.Items.Len() {
+            if colorAt(self.Items, index).Equals(color) {
+                discard self.Items.RemoveAt(index)
+                return
+            }
+            index += 1
+        }
+    }
+
+    fn Add(&self, color Color) void {
+        self.removeColor(color)
+        self.Items.Insert(0, color)
+        while self.Items.Len() > historyLimit() { discard self.Items.RemoveAt(self.Items.Len() - 1) }
+        discard self.Save()
+    }
+
+    fn Remove(&self, color Color) void {
+        self.removeColor(color)
+        discard self.Save()
+    }
+
+    fn Clear(&self) void {
+        self.Items = col.NewVec<Color>()
+        discard self.Save()
+    }
+}
+
+fn savedCodes($parsed tree.Value) texts.List {
+    var codes = texts.NewList()
+    match parsed {
+        Array(found): {
+            var list = $found
+            while true {
+                const item = list.PopFront() else { break }
+                match json.TextOf(item) {
+                    Some(code): codes.Append($code)
+                    None: {}
+                }
+            }
+        }
+        _: {}
+    }
+    codes
+}
+
+fn historyPath() String {
+    gio.BuildFilename4(gio.XdgUserDataDir(), "singularity", "colorpicker", "history.json")
+}
+
+/// Opens the history kept in a file.
+fn NewHistory(path String) History {
+    var history = History { Items = col.NewVec<Color>() Path = text.Copy(path) LoadError = .None }
+    history.load()
+    history
+}
+
+/// Reads what an option holds without taking it.
+fn peek<T, R>(held Option<T>, read fn(T) R, $missing R) R {
+    match held {
+        Some(value): read(value)
+        None: missing
+    }
+}

@@ -1,0 +1,346 @@
+package main
+
+import sinty
+import sinty.numeric as num
+import sit
+import sit.gio as gio
+
+/// Adds a rounded rectangle to the path.
+fn roundedPath(canvas sit.Canvas, x f64, y f64, w f64, h f64, radius f64) void {
+    const r = num.Min(radius, num.Min(w, h) / 2.0)
+    const quarter = num.Pi() / 2.0
+    canvas.NewSubPath()
+    canvas.Arc(x + w - r, y + r, r, -quarter, 0.0)
+    canvas.Arc(x + w - r, y + h - r, r, 0.0, quarter)
+    canvas.Arc(x + r, y + h - r, r, quarter, num.Pi())
+    canvas.Arc(x + r, y + r, r, num.Pi(), 3.0 * quarter)
+    canvas.ClosePath()
+}
+
+/// Fills the current path with the grey squares that stand for transparency.
+fn checkerboard(canvas sit.Canvas, w f64, h f64) void {
+    canvas.Save()
+    canvas.ClipPreserve()
+    canvas.SetSourceRgb(1.0, 1.0, 1.0)
+    canvas.Fill()
+    canvas.SetSourceRgb(0.8, 0.8, 0.8)
+    var y = 0
+    while num.Real(y) * 8.0 < h {
+        var x = 0
+        while num.Real(x) * 8.0 < w {
+            if (x + y) % 2 == 0 { canvas.Rectangle(num.Real(x) * 8.0, num.Real(y) * 8.0, 8.0, 8.0) }
+            x += 1
+        }
+        y += 1
+    }
+    canvas.Fill()
+    canvas.Restore()
+}
+
+/// Fills a rounded area with a color over the transparency squares and outlines it.
+fn paintColor(canvas sit.Canvas, w f64, h f64, radius f64, color Color) void {
+    roundedPath(canvas, 0.5, 0.5, w - 1.0, h - 1.0, radius)
+    if color.A < 1.0 {
+        checkerboard(canvas, w, h)
+        roundedPath(canvas, 0.5, 0.5, w - 1.0, h - 1.0, radius)
+    }
+    canvas.SetSourceRgba(color.R, color.G, color.B, color.A)
+    canvas.FillPreserve()
+    canvas.SetSourceRgba(0.0, 0.0, 0.0, 0.14)
+    canvas.SetLineWidth(1.0)
+    canvas.Stroke()
+}
+
+/// Shows a color in a rounded rectangle.
+struct Swatch {
+    Area sit.DrawingArea
+    radius f64
+
+    fn SetColor(self, color Color) void {
+        const radius = self.radius
+        self.Area.SetDrawFunc(fn(area sit.DrawingArea, canvas sit.Canvas, w i32, h i32) void capture(color, radius) {
+            discard area
+            paintColor(canvas, num.Real(w), num.Real(h), radius, color)
+        })
+        self.Area.QueueDraw()
+    }
+}
+
+fn NewSwatch(width i32, height i32, radius f64) Swatch {
+    const swatch = Swatch { Area = sit.NewDrawingArea() radius = radius }
+    swatch.Area.SetSizeRequest(width, height)
+    swatch.SetColor(Black())
+    swatch
+}
+
+/// The hue, the saturation and the brightness of the wheel.
+struct WheelValue {
+    Hue f64
+    Saturation f64
+    Brightness f64
+}
+
+struct wheelState {
+    value WheelValue
+    startX f64
+    startY f64
+    image Option<own sit.ImageSurface>
+    size i32
+    drawnBrightness f64
+}
+
+@threadlocal
+var wheelNow wheelState = wheelState {
+    value = WheelValue { Hue = 0.0 Saturation = 0.0 Brightness = 1.0 }
+    startX = 0.0
+    startY = 0.0
+    image = .None
+    size = 0
+    drawnBrightness = -1.0
+}
+
+struct wheelPlace {
+    x f64
+    y f64
+    radius f64
+}
+
+/// The color wheel: the angle is the hue and the distance from the middle the saturation.
+struct ColorWheel {
+    Area sit.DrawingArea
+
+    fn Value(self) WheelValue {
+        wheelNow.With(fn(state wheelState) WheelValue { state.value })
+    }
+
+    fn SetHsv(self, hue f64, saturation f64, brightness f64) void {
+        const value = WheelValue {
+            Hue = NormHue(hue)
+            Saturation = num.Clamp(saturation, 0.0, 1.0)
+            Brightness = num.Clamp(brightness, 0.0, 1.0)
+        }
+        wheelNow.Edit(fn(&state wheelState) void capture(value) { state.value = value })
+        self.Area.QueueDraw()
+    }
+
+    fn place(self) wheelPlace {
+        const w = num.Real(self.Area.GetWidth())
+        const h = num.Real(self.Area.GetHeight())
+        wheelPlace { x = w / 2.0 y = h / 2.0 radius = num.Min(w, h) / 2.0 - 8.0 }
+    }
+
+    /// Takes the color under a point of the wheel.
+    fn PickAt(self, x f64, y f64) void {
+        const place = self.place()
+        const dx = x - place.x
+        const dy = place.y - y
+        const distance = num.Sqrt(dx * dx + dy * dy)
+        self.SetHsv(num.Atan2(dy, dx) * 180.0 / num.Pi(), distance / place.radius, self.Value().Brightness)
+    }
+
+    fn key(self, keyval u32) bool {
+        const now = self.Value()
+        if keyval == sit.KeyLeft() {
+            self.SetHsv(now.Hue + 2.0, now.Saturation, now.Brightness)
+            return true
+        }
+        if keyval == sit.KeyRight() {
+            self.SetHsv(now.Hue - 2.0, now.Saturation, now.Brightness)
+            return true
+        }
+        if keyval == sit.KeyUp() {
+            self.SetHsv(now.Hue, now.Saturation + 0.02, now.Brightness)
+            return true
+        }
+        if keyval == sit.KeyDown() {
+            self.SetHsv(now.Hue, now.Saturation - 0.02, now.Brightness)
+            return true
+        }
+        false
+    }
+
+    fn draw(self, canvas sit.Canvas) void {
+        const place = self.place()
+        if place.radius <= 4.0 return
+        const now = self.Value()
+        const size = num.CeilInt(place.radius * 2.0 + 2.0)
+        renderWheel(size, place.radius, now.Brightness)
+        const left = num.Round(place.x - num.Real(size) / 2.0)
+        const top = num.Round(place.y - num.Real(size) / 2.0)
+        wheelNow.With(fn(state wheelState) void capture(canvas, left, top) {
+            paintWheel(state.image, canvas, left, top)
+        })
+        canvas.Paint()
+        const turn = 2.0 * num.Pi()
+        canvas.Arc(place.x, place.y, place.radius, 0.0, turn)
+        canvas.SetSourceRgba(0.0, 0.0, 0.0, 0.12)
+        canvas.SetLineWidth(1.0)
+        canvas.Stroke()
+        const angle = now.Hue * num.Pi() / 180.0
+        const x = place.x + num.Cos(angle) * now.Saturation * place.radius
+        const y = place.y - num.Sin(angle) * now.Saturation * place.radius
+        const current = ColorFromHsv(now.Hue, now.Saturation, now.Brightness, 1.0)
+        canvas.Arc(x, y, 9.0, 0.0, turn)
+        canvas.SetSourceRgb(current.R, current.G, current.B)
+        canvas.FillPreserve()
+        canvas.SetSourceRgb(1.0, 1.0, 1.0)
+        canvas.SetLineWidth(3.0)
+        canvas.StrokePreserve()
+        canvas.Arc(x, y, 10.5, 0.0, turn)
+        canvas.SetSourceRgba(0.0, 0.0, 0.0, 0.45)
+        canvas.SetLineWidth(1.0)
+        canvas.Stroke()
+        if self.Area.HasFocus() {
+            canvas.Arc(place.x, place.y, place.radius + 4.0, 0.0, turn)
+            const accent = self.Area.GetColor()
+            canvas.SetSourceRgba(f64.From(accent.Red), f64.From(accent.Green), f64.From(accent.Blue), 0.5)
+            canvas.SetLineWidth(2.0)
+            canvas.Stroke()
+        }
+    }
+}
+
+fn paintWheel(image Option<own sit.ImageSurface>, canvas sit.Canvas, left f64, top f64) void {
+    match image {
+        Some(painted): canvas.SetSourceSurface(painted, left, top)
+        None: {}
+    }
+}
+
+/// Paints the wheel again when its size or its brightness changed.
+fn renderWheel(size i32, radius f64, brightness f64) void {
+    const ready = wheelNow.With(fn(state wheelState) bool capture(size, brightness) {
+        state.size == size && state.drawnBrightness == brightness
+    })
+    if ready return
+    const pixels = wheelPixels(size, radius, brightness).ToBytes() else { return }
+    const stride = u64.From(size * 4) else { return }
+    const image = sit.NewImageSurface(size, size)
+    image.SetPixels(pixels, stride)
+    image.MarkDirty()
+    var painted Option<own sit.ImageSurface> = .Some($image)
+    wheelNow.Edit(fn(&state wheelState) void capture(size, brightness, &painted) {
+        state.image = replace painted with .None
+        state.size = size
+        state.drawnBrightness = brightness
+    })
+}
+
+/// The premultiplied BGRA pixels of the wheel, smooth at its edge.
+fn wheelPixels(size i32, radius f64, brightness f64) num.Octets {
+    var data = num.NewOctets(size * size * 4)
+    const middle = num.Real(size) / 2.0
+    var y = 0
+    while y < size {
+        var x = 0
+        while x < size {
+            const dx = num.Real(x) + 0.5 - middle
+            const dy = middle - (num.Real(y) + 0.5)
+            const distance = num.Sqrt(dx * dx + dy * dy)
+            const alpha = num.Clamp(radius + 0.5 - distance, 0.0, 1.0)
+            if alpha > 0.0 {
+                const at = (y * size + x) * 4
+                const shade = ColorFromHsv(num.Atan2(dy, dx) * 180.0 / num.Pi(), num.Min(distance / radius, 1.0), brightness, 1.0)
+                data.Set(at, num.RoundInt(shade.B * 255.0 * alpha))
+                data.Set(at + 1, num.RoundInt(shade.G * 255.0 * alpha))
+                data.Set(at + 2, num.RoundInt(shade.R * 255.0 * alpha))
+                data.Set(at + 3, num.RoundInt(255.0 * alpha))
+            }
+            x += 1
+        }
+        y += 1
+    }
+    data
+}
+
+/// Makes the wheel; the handler runs when a person changes it.
+fn NewColorWheel($changed fn() void) ColorWheel {
+    const wheel = ColorWheel { Area = sit.NewDrawingArea() }
+    const area = wheel.Area
+    area.SetSizeRequest(240, 240)
+    area.SetFocusable(true)
+    area.SetCanFocus(true)
+    area.AddCssClass("colorpicker-wheel")
+    area.SetTooltipText(gio.Gettext("Drag to change the hue and saturation. Arrow keys adjust them too."))
+    area.SetDrawFunc(fn(widget sit.DrawingArea, canvas sit.Canvas, w i32, h i32) void capture(wheel) {
+        discard widget
+        discard w
+        discard h
+        wheel.draw(canvas)
+    })
+    const notify = sinty.NewAction($changed)
+    const moved = notify.Clone()
+    const pressed = notify.Clone()
+    const drag = sit.NewGestureDrag()
+    discard drag.OnDragBegin(fn(x f64, y f64) void capture(wheel, $notify) {
+        wheelNow.Edit(fn(&state wheelState) void capture(x, y) {
+            state.startX = x
+            state.startY = y
+        })
+        discard wheel.Area.GrabFocus()
+        wheel.PickAt(x, y)
+        notify.Call()
+    })
+    discard drag.OnDragUpdate(fn(dx f64, dy f64) void capture(wheel, $moved) {
+        const x = wheelNow.With(fn(state wheelState) f64 { state.startX })
+        const y = wheelNow.With(fn(state wheelState) f64 { state.startY })
+        wheel.PickAt(x + dx, y + dy)
+        moved.Call()
+    })
+    area.AddController(drag)
+    const keys = sit.NewEventControllerKey()
+    discard keys.OnKeyPressed(fn(keyval u32, code u32, state u32) bool capture(wheel, $pressed) {
+        discard code
+        discard state
+        if !wheel.key(keyval) return false
+        pressed.Call()
+        true
+    })
+    area.AddController(keys)
+    const focus = sit.NewEventControllerFocus()
+    discard focus.OnEnter(fn() void capture(area) { area.QueueDraw() })
+    discard focus.OnLeave(fn() void capture(area) { area.QueueDraw() })
+    area.AddController(focus)
+    wheel
+}
+
+/// Shows two lines of text in a color over another.
+struct ContrastPreview {
+    Area sit.DrawingArea
+
+    fn SetColors(self, front Color, back Color) void {
+        self.Area.SetDrawFunc(fn(area sit.DrawingArea, canvas sit.Canvas, w i32, h i32) void capture(front, back) {
+            discard area
+            drawPreview(canvas, w, h, front, back)
+        })
+        self.Area.QueueDraw()
+    }
+}
+
+fn drawPreview(canvas sit.Canvas, w i32, h i32, front Color, back Color) void {
+    paintColor(canvas, num.Real(w), num.Real(h), 12.0, back)
+    var large = sit.CreateLayout(canvas)
+    large.SetFontDescription(sit.ParseFontDescription("Sans Bold 26"))
+    large.SetText(gio.Gettext("Large Text"))
+    const top = large.PixelSize()
+    var small = sit.CreateLayout(canvas)
+    small.SetFontDescription(sit.ParseFontDescription("Sans 11"))
+    small.SetWidth((w - 32) * 1024)
+    small.SetEllipsize(.End)
+    small.SetText(gio.Gettext("Normal text is readable on this background."))
+    const below = small.PixelSize()
+    const y = num.Real(h - top.Height - below.Height - 4) / 2.0
+    canvas.SetSourceRgba(front.R, front.G, front.B, front.A)
+    canvas.MoveTo(16.0, y)
+    sit.ShowLayout(canvas, &large)
+    canvas.MoveTo(16.0, y + num.Real(top.Height) + 4.0)
+    sit.ShowLayout(canvas, &small)
+}
+
+fn NewContrastPreview() ContrastPreview {
+    const preview = ContrastPreview { Area = sit.NewDrawingArea() }
+    preview.Area.SetSizeRequest(-1, 96)
+    preview.Area.SetHexpand(true)
+    preview.SetColors(Black(), White())
+    preview
+}

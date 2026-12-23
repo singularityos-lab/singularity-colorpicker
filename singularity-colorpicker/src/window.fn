@@ -1,0 +1,2051 @@
+package main
+
+import gvariant
+import keyfile
+import sinty
+import sinty.collections as col
+import sinty.numeric as num
+import sinty.services as services
+import sit
+import sit.gio as gio
+import std.bytes
+import std.format
+import std.text
+import texts
+
+/// The parts of the image page that change.
+struct imageParts {
+    group sinty.PreferencesGroup
+    picture sit.Picture
+    vision sinty.SelectionRow
+    palette sinty.PreferencesGroup
+    count sit.SpinButton
+    swatches sit.FlowBox
+    note sit.Label
+}
+
+/// The parts of the color editor that change.
+struct editorParts {
+    swatch Swatch
+    code sit.Label
+    name sit.Label
+    wheel ColorWheel
+    brightness sit.Scale
+    opacity sit.Scale
+}
+
+/// The parts of the contrast groups that change.
+struct contrastParts {
+    preview ContrastPreview
+    ratio sit.Label
+    back sinty.ColorPickerButton
+}
+
+struct fixParts {
+    level sinty.SelectionRow
+    compare sit.ListBoxRow
+    before ContrastPreview
+    after ContrastPreview
+    beforeLabel sit.Label
+    afterLabel sit.Label
+    result sinty.ActionRow
+    swatch Swatch
+    copy sit.Button
+    apply sit.Button
+}
+
+struct historyParts {
+    swatches sit.FlowBox
+    empty sit.Label
+    clear sit.Button
+}
+
+/// The Color Picker window and the parts of it that change.
+struct PickerWindow {
+    Frame sinty.AppWindow
+    overlay sit.Overlay
+    stack sit.Stack
+    views sit.Stack
+    images sit.Stack
+    switcher sinty.Switcher
+    pickBubble sit.Button
+    copyBubble sit.Button
+    shareBubble sit.Button
+    toast sit.Label
+    image imageParts
+    editor editorParts
+    nameRow sinty.ActionRow
+    nameSwatch Swatch
+    palette sit.Box
+    contrast contrastParts
+    fix fixParts
+    history historyParts
+}
+
+struct visionRow {
+    kind Deficiency
+    swatch Swatch
+    strip sit.Box
+    ratio sit.Label
+}
+
+struct pickerState {
+    current Color
+    back Color
+    harmony Harmony
+    upper bool
+    picking bool
+    syncing bool
+    vision Deficiency
+    image Option<LoadedImage>
+    loads i32
+    restoring bool
+    waiter Option<sinty.Emitter>
+    waiterCode u64
+    suggestion Option<ContrastSuggestion>
+    suggestionForBack bool
+    toastTimer u32
+    saveTimer u32
+    formatRows col.Vec<sinty.ActionRow>
+    verdicts col.Vec<sit.Label>
+    visions col.Vec<visionRow>
+}
+
+fn newPickerState() pickerState {
+    pickerState {
+        current = Rgb8(53, 132, 228, 1.0)
+        back = White()
+        harmony = .Shades
+        upper = false
+        picking = false
+        syncing = false
+        vision = .None
+        image = .None
+        loads = 0
+        restoring = false
+        waiter = .None
+        waiterCode = 0
+        suggestion = .None
+        suggestionForBack = false
+        toastTimer = 0
+        saveTimer = 0
+        formatRows = col.NewVec<sinty.ActionRow>()
+        verdicts = col.NewVec<sit.Label>()
+        visions = col.NewVec<visionRow>()
+    }
+}
+
+@threadlocal
+var picker pickerState = newPickerState()
+
+@threadlocal
+var shownPicker Option<PickerWindow> = .None
+
+@threadlocal
+var storedPreferences Option<gio.Settings> = .None
+
+fn currentPicker() Option<PickerWindow> {
+    shownPicker.With(fn(shown Option<PickerWindow>) Option<PickerWindow> { shown })
+}
+
+/// The settings of the application.
+fn preferences() gio.Settings {
+    storedPreferences.Edit(fn(&stored Option<gio.Settings>) gio.Settings {
+        match stored {
+            Some(settings): { return settings.Share() }
+            None: {}
+        }
+        const opened = gio.NewSettings(applicationId())
+        stored = .Some(opened.Share())
+        opened
+    })
+}
+
+fn currentColor() Color { picker.With(fn(state pickerState) Color { state.current }) }
+
+fn contrastBack() Color { picker.With(fn(state pickerState) Color { state.back }) }
+
+fn setContrastBack(color Color) void {
+    picker.Edit(fn(&state pickerState) void capture(color) { state.back = color })
+}
+
+fn currentHarmony() Harmony { picker.With(fn(state pickerState) Harmony { state.harmony }) }
+
+fn currentVision() Deficiency { picker.With(fn(state pickerState) Deficiency { state.vision }) }
+
+fn upperHex() bool { picker.With(fn(state pickerState) bool { state.upper }) }
+
+fn syncing() bool { picker.With(fn(state pickerState) bool { state.syncing }) }
+
+fn setSyncing(on bool) void { picker.Edit(fn(&state pickerState) void capture(on) { state.syncing = on }) }
+
+fn hasImage() bool { picker.With(fn(state pickerState) bool { state.image.IsSome() }) }
+
+/// The hex code as shown in the window.
+fn shownHex(color Color) String { color.ToHex(false, upperHex()) }
+
+fn filled(template String, value String) String { gio.StrdupPrintf(template, [gio.PrintfS(value)]) }
+
+fn filled2(template String, first String, second String) String {
+    gio.StrdupPrintf(template, [gio.PrintfS(first), gio.PrintfS(second)])
+}
+
+fn filled3(template String, first String, second String, third String) String {
+    gio.StrdupPrintf(template, [gio.PrintfS(first), gio.PrintfS(second), gio.PrintfS(third)])
+}
+
+fn harmonyLabel(kind Harmony) String {
+    match kind {
+        Shades: gio.Gettext("Shades")
+        Tints: gio.Gettext("Tints")
+        Complementary: gio.Gettext("Complementary")
+        Analogous: gio.Gettext("Analogous")
+        Triadic: gio.Gettext("Triadic")
+    }
+}
+
+fn choice(id String, label String, subtitle String) sinty.SelectionItem {
+    sinty.SelectionItem { Id = text.Copy(id) Label = text.Copy(label) Subtitle = text.Copy(subtitle) Icon = .None }
+}
+
+fn setMargins(widget sit.Widget, size i32) void {
+    widget.SetMarginTop(size)
+    widget.SetMarginBottom(size)
+    widget.SetMarginStart(size)
+    widget.SetMarginEnd(size)
+}
+
+/// A row that only holds a widget.
+fn plainRow(child sit.Widget) sit.ListBoxRow {
+    const row = sit.NewListBoxRow()
+    row.SetActivatable(false)
+    row.SetChild(child)
+    row
+}
+
+fn clearBox(box sit.Box) void {
+    while true {
+        const child = box.GetFirstChild() else { break }
+        box.Remove(child)
+    }
+}
+
+fn iconButton(icon String, tooltip String, $clicked fn() void) sit.Button {
+    const button = sit.NewButtonFromIconName(icon)
+    button.SetValign(.Center)
+    button.SetTooltipText(tooltip)
+    discard button.OnClicked($clicked)
+    button
+}
+
+fn copyButton($clicked fn() void) sit.Button {
+    const button = iconButton("edit-copy-symbolic", gio.Gettext("Copy"), $clicked)
+    button.AddCssClass("flat")
+    button
+}
+
+fn buildWelcome() sinty.WelcomePage {
+    const page = sinty.NewWelcomePage(
+        "dev.sinty.colorpicker",
+        gio.Gettext("Color Picker"),
+        gio.Gettext("Pick any color on your screen and get it as Hex, RGB, HSL, OKLCH and more.")
+    )
+    page.AddAction(
+        "dev.sinty.colorpicker",
+        gio.Gettext("Pick a Color"),
+        gio.Gettext("Click anywhere on the screen to take its color"),
+        fn() void { pickColor() }
+    )
+    page.AddAction(
+        "input-keyboard",
+        gio.Gettext("Enter a Color"),
+        gio.Gettext("Type a hex code, a CSS color or a color name"),
+        fn() void { enterColor() }
+    )
+    page.AddAction(
+        "image-x-generic",
+        gio.Gettext("Palette from an Image"),
+        gio.Gettext("Take the dominant colors of a picture"),
+        fn() void { openImage() }
+    )
+    page
+}
+
+fn buildImageEmpty() sinty.WelcomePage {
+    const page = sinty.NewWelcomePage(
+        "dev.sinty.colorpicker",
+        gio.Gettext("Palette from an Image"),
+        gio.Gettext("Take the dominant colors of a picture, or drop one anywhere in this window.")
+    )
+    page.SetSection(true)
+    const control = sit.ModifierTypeControlMask()
+    page.AddActionWithCaption(
+        "image-x-generic",
+        gio.Gettext("Open an Image"),
+        gio.Gettext("Choose a photo, a screenshot or any picture"),
+        sit.AcceleratorGetLabel(sit.Keyo(), control),
+        fn() void { openImage() }
+    )
+    page.AddActionWithCaption(
+        "edit-paste",
+        gio.Gettext("Paste an Image"),
+        gio.Gettext("Use a picture you copied"),
+        sit.AcceleratorGetLabel(sit.Keyv(), control | sit.ModifierTypeAltMask()),
+        fn() void { pasteImage() }
+    )
+    page
+}
+
+fn buildPicture() sit.Picture {
+    const picture = sit.NewPicture()
+    picture.SetContentFit(.Contain)
+    picture.SetCanShrink(true)
+    picture.SetSizeRequest(-1, 320)
+    picture.SetOverflow(.Hidden)
+    picture.AddCssClass("colorpicker-image")
+    setMargins(picture, 12)
+    picture
+}
+
+fn buildVisionRow() sinty.SelectionRow {
+    var kinds = col.NewVec<sinty.SelectionItem>()
+    for kind in AllVisions() { kinds.Push(choice(DeficiencyId(kind), DeficiencyLabel(kind), DeficiencyDescription(kind))) }
+    const row = sinty.NewDetailedSelectionRow(gio.Gettext("Simulate Color Vision"), kinds, DeficiencyId(currentVision()))
+    match sinty.ActionRowOf(row.Row()) {
+        Some(header): header.SetSubtitle(gio.Gettext("See the image and its palette as people with color blindness do"))
+        None: {}
+    }
+    row.OnSelected(fn(id String) void { setVision(DeficiencyFromId(id)) })
+    row
+}
+
+fn buildImageParts() imageParts {
+    const group = sinty.NewPreferencesGroup("")
+    const close = iconButton("window-close-symbolic", gio.Gettext("Close Image"), fn() void { closeImage() })
+    group.AddHeaderSuffix(close)
+    const picture = buildPicture()
+    group.AddRow(plainRow(picture))
+    const vision = buildVisionRow()
+    group.AddRow(vision.AsWidget())
+    const palette = sinty.NewPreferencesGroup(gio.Gettext("Palette"))
+    const keep = sit.NewButtonWithLabel(gio.Gettext("Save to History"))
+    keep.SetValign(.Center)
+    keep.SetTooltipText(gio.Gettext("Save to History (Ctrl+Shift+D)"))
+    discard keep.OnClicked(fn() void { paletteToHistory() })
+    palette.AddHeaderSuffix(keep)
+    palette.AddHeaderSuffix(exportButton())
+    const count = sinty.NewSpinRow(
+        gio.Gettext("Colors"),
+        gio.Gettext("How many dominant colors to take from the image"),
+        num.Real(minColors()),
+        num.Real(maxColors()),
+        1.0,
+        num.Real(preferences().GetInt("palette-size"))
+    )
+    const spin = count.Spin
+    discard spin.OnValueChanged(fn() void capture(spin) {
+        const wanted = spin.GetValueAsInt()
+        if preferences().GetInt("palette-size") != wanted { discard preferences().SetInt("palette-size", wanted) }
+        fillImagePalette()
+    })
+    palette.AddRow(count.AsWidget())
+    const inner = sit.NewBox(.Vertical, 10)
+    setMargins(inner, 12)
+    const swatches = sit.NewFlowBox()
+    swatches.SetSelectionMode(.None)
+    swatches.SetHomogeneous(true)
+    swatches.SetMinChildrenPerLine(3)
+    swatches.SetMaxChildrenPerLine(12)
+    swatches.SetColumnSpacing(10)
+    swatches.SetRowSpacing(12)
+    inner.Append(swatches)
+    const note = sit.NewLabel("")
+    note.AddCssClass("dim-label")
+    note.AddCssClass("caption")
+    note.SetWrap(true)
+    note.SetXalign(0.0)
+    inner.Append(note)
+    palette.AddRow(plainRow(inner))
+    imageParts {
+        group = group picture = picture vision = vision palette = palette count = spin swatches = swatches note = note
+    }
+}
+
+fn exportButton() sit.Button {
+    const button = sit.NewButtonFromIconName("document-save-as-symbolic")
+    button.SetValign(.Center)
+    button.SetTooltipText(gio.Gettext("Export Palette"))
+    discard button.OnClicked(fn() void capture(button) { exportMenu(button) })
+    button
+}
+
+/// Holds a page of groups that scrolls.
+fn scrolled(column sit.Box) sit.ScrolledWindow {
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetChild(column)
+    sinty.ApplyViewEdge(scroll)
+    scroll
+}
+
+fn pageColumn() sit.Box {
+    const column = sit.NewBox(.Vertical, 18)
+    column.SetMarginStart(24)
+    column.SetMarginEnd(24)
+    column.SetMarginTop(12)
+    column.SetMarginBottom(32)
+    column
+}
+
+fn percentScale() sit.Scale {
+    const scale = sit.NewScaleWithRange(.Horizontal, 0.0, 100.0, 1.0)
+    scale.SetDrawValue(false)
+    scale.SetSizeRequest(170, -1)
+    scale
+}
+
+fn scaleRow(title String, scale sit.Scale) sinty.ActionRow {
+    const row = sinty.NewActionRow(title, "")
+    row.Row.SetActivatable(false)
+    row.AddSuffix(scale)
+    row
+}
+
+fn wheelChanged() void {
+    if syncing() return
+    const window = currentPicker() else { return }
+    const value = window.editor.wheel.Value()
+    applyColor(ColorFromHsv(value.Hue, value.Saturation, value.Brightness, currentColor().A), false)
+}
+
+fn buildEditor(box sit.Box) editorParts {
+    const cover = sit.NewOverlay()
+    const swatch = NewSwatch(320, 150, 18.0)
+    swatch.Area.SetHexpand(true)
+    cover.SetChild(swatch.Area)
+    const caption = sit.NewBox(.Vertical, 0)
+    caption.SetHalign(.Start)
+    caption.SetValign(.End)
+    caption.SetMarginStart(16)
+    caption.SetMarginBottom(12)
+    caption.SetCanTarget(false)
+    const code = sit.NewLabel("")
+    code.AddCssClass("colorpicker-swatch-hex")
+    code.SetXalign(0.0)
+    const name = sit.NewLabel("")
+    name.AddCssClass("colorpicker-swatch-name")
+    name.SetXalign(0.0)
+    caption.Append(code)
+    caption.Append(name)
+    cover.AddOverlay(caption)
+    box.Append(cover)
+    const wheel = NewColorWheel(fn() void { wheelChanged() })
+    wheel.Area.SetHalign(.Center)
+    wheel.Area.SetSizeRequest(260, 260)
+    box.Append(wheel.Area)
+    const group = sinty.NewPreferencesGroup("")
+    const brightness = percentScale()
+    discard brightness.OnValueChanged(fn() void capture(brightness, wheel) {
+        if syncing() return
+        const value = wheel.Value()
+        wheel.SetHsv(value.Hue, value.Saturation, brightness.GetValue() / 100.0)
+        wheelChanged()
+    })
+    group.AddRow(scaleRow(gio.Gettext("Brightness"), brightness).AsWidget())
+    const opacity = percentScale()
+    discard opacity.OnValueChanged(fn() void capture(opacity) {
+        if syncing() return
+        var color = currentColor()
+        color.A = opacity.GetValue() / 100.0
+        applyColor(color, false)
+    })
+    group.AddRow(scaleRow(gio.Gettext("Opacity"), opacity).AsWidget())
+    box.Append(group.AsWidget())
+    editorParts { swatch = swatch code = code name = name wheel = wheel brightness = brightness opacity = opacity }
+}
+
+struct nameParts {
+    row sinty.ActionRow
+    swatch Swatch
+}
+
+fn buildFormats(group sinty.PreferencesGroup) nameParts {
+    for kind in AllFormats() {
+        const row = sinty.NewActionRow(FormatLabel(kind), "")
+        row.AddSuffix(copyButton(fn() void capture(kind) { copyFormat(kind) }))
+        row.OnActivated(fn() void capture(kind) { copyFormat(kind) })
+        picker.Edit(fn(&state pickerState) void capture(row) { state.formatRows.Push(row) })
+        group.AddRow(row.AsWidget())
+    }
+    const row = sinty.NewActionRow(gio.Gettext("Name"), "")
+    const swatch = NewSwatch(24, 24, 6.0)
+    swatch.Area.SetValign(.Center)
+    swatch.Area.SetMarginEnd(12)
+    row.AddPrefix(swatch.Area)
+    row.AddSuffix(copyButton(fn() void { copyName() }))
+    row.OnActivated(fn() void { copyName() })
+    group.AddRow(row.AsWidget())
+    nameParts { row = row swatch = swatch }
+}
+
+fn buildPalette(group sinty.PreferencesGroup) sit.Box {
+    var kinds = col.NewVec<sinty.SelectionItem>()
+    for kind in AllHarmonies() { kinds.Push(choice(HarmonyId(kind), harmonyLabel(kind), "")) }
+    const modes = sinty.NewDetailedSelectionRow(gio.Gettext("Harmony"), kinds, HarmonyId(currentHarmony()))
+    modes.OnSelected(fn(id String) void {
+        const chosen = HarmonyFromId(id)
+        picker.Edit(fn(&state pickerState) void capture(chosen) { state.harmony = chosen })
+        fillPalette()
+        scheduleSave()
+    })
+    group.AddRow(modes.AsWidget())
+    group.AddHeaderSuffix(exportButton())
+    const box = sit.NewBox(.Horizontal, 10)
+    box.SetHomogeneous(true)
+    setMargins(box, 12)
+    group.AddRow(plainRow(box))
+    box
+}
+
+fn verdictNeeds() [4]f64 { [ContrastAA(), ContrastAAA(), ContrastAALarge(), ContrastAAALarge()] }
+
+fn verdictTitle(index usize) String {
+    if index == 0 return gio.Gettext("Normal Text") + " AA"
+    if index == 1 return gio.Gettext("Normal Text") + " AAA"
+    if index == 2 return gio.Gettext("Large Text") + " AA"
+    gio.Gettext("Large Text") + " AAA"
+}
+
+fn buildContrast(group sinty.PreferencesGroup) contrastParts {
+    group.AddHeaderSuffix(iconButton(
+        "object-flip-horizontal-symbolic",
+        gio.Gettext("Swap Text and Background"),
+        fn() void { swapContrast() }
+    ))
+    const top = sit.NewBox(.Horizontal, 16)
+    setMargins(top, 12)
+    const preview = NewContrastPreview()
+    top.Append(preview.Area)
+    const box = sit.NewBox(.Vertical, 2)
+    box.SetValign(.Center)
+    box.SetSizeRequest(120, -1)
+    const ratio = sit.NewLabel("")
+    ratio.AddCssClass("colorpicker-ratio")
+    const caption = sit.NewLabel(gio.Gettext("Contrast Ratio"))
+    caption.AddCssClass("dim-label")
+    caption.AddCssClass("caption")
+    box.Append(ratio)
+    box.Append(caption)
+    top.Append(box)
+    group.AddRow(plainRow(top))
+    const row = sinty.NewActionRow(gio.Gettext("Background"), gio.Gettext("The text uses the current color"))
+    const back = sinty.NewColorPickerButton(sinty.Rgba(1.0, 1.0, 1.0, 1.0))
+    back.Button.SetValign(.Center)
+    back.Button.SetTooltipText(gio.Gettext("Choose Background"))
+    back.OnColorChanged(fn(color sinty.Color) void {
+        setContrastBack(NewColor(color.Red, color.Green, color.Blue, color.Alpha))
+        updateContrast()
+        scheduleSave()
+    })
+    row.AddSuffix(back.Button)
+    const pick = iconButton("color-select-symbolic", gio.Gettext("Pick Background from Screen"), fn() void { pickBackground() })
+    pick.AddCssClass("flat")
+    row.AddSuffix(pick)
+    row.Row.SetActivatable(false)
+    group.AddRow(row.AsWidget())
+    const needs = verdictNeeds()
+    var index usize = 0
+    while index < len(needs) {
+        const level = sinty.NewActionRow(verdictTitle(index), filled(gio.Gettext("Needs %s"), FormatRatio(needs[index])))
+        level.Row.SetActivatable(false)
+        const verdict = sit.NewLabel("")
+        verdict.AddCssClass("colorpicker-verdict")
+        level.AddSuffix(verdict)
+        picker.Edit(fn(&state pickerState) void capture(verdict) { state.verdicts.Push(verdict) })
+        group.AddRow(level.AsWidget())
+        index += 1
+    }
+    contrastParts { preview = preview ratio = ratio back = back }
+}
+
+fn compareColumn(title String, preview ContrastPreview, caption sit.Label) sit.Box {
+    const box = sit.NewBox(.Vertical, 6)
+    const heading = sit.NewLabel(title)
+    heading.AddCssClass("heading")
+    heading.SetXalign(0.0)
+    box.Append(heading)
+    preview.Area.SetSizeRequest(-1, 84)
+    box.Append(preview.Area)
+    caption.AddCssClass("caption")
+    caption.AddCssClass("colorpicker-mono")
+    caption.SetXalign(0.0)
+    caption.SetSelectable(true)
+    box.Append(caption)
+    box
+}
+
+/// A choice between two values kept in a setting.
+fn pairRow(title String, $first sinty.SelectionItem, $second sinty.SelectionItem, current String, $chosen fn(String) void) sinty.SelectionRow {
+    var items = col.NewVec<sinty.SelectionItem>()
+    items.Push($first)
+    items.Push($second)
+    const row = sinty.NewDetailedSelectionRow(title, items, current)
+    row.OnSelected(fn(id String) void capture($chosen) {
+        chosen(id)
+        updateFix()
+    })
+    row
+}
+
+fn buildFix(group sinty.PreferencesGroup) fixParts {
+    const settings = preferences()
+    const level = pairRow(
+        gio.Gettext("Level"), choice("aa", "AA", ""), choice("aaa", "AAA", ""), settings.GetString("contrast-level"),
+        fn(id String) void { discard preferences().SetString("contrast-level", id) }
+    )
+    group.AddRow(level.AsWidget())
+    const size = pairRow(
+        gio.Gettext("Text Size"),
+        choice("normal", gio.Gettext("Normal Text"), ""),
+        choice("large", gio.Gettext("Large Text"), ""),
+        if settings.GetBoolean("contrast-large-text") { "large" } else { "normal" },
+        fn(id String) void { discard preferences().SetBoolean("contrast-large-text", id == "large") }
+    )
+    group.AddRow(size.AsWidget())
+    const change = pairRow(
+        gio.Gettext("Change"),
+        choice("text", gio.Gettext("Text Color"), ""),
+        choice("background", gio.Gettext("Background"), ""),
+        if settings.GetString("contrast-adjust") == "background" { "background" } else { "text" },
+        fn(id String) void { discard preferences().SetString("contrast-adjust", id) }
+    )
+    group.AddRow(change.AsWidget())
+    const compare = sit.NewBox(.Horizontal, 12)
+    compare.SetHomogeneous(true)
+    setMargins(compare, 12)
+    const before = NewContrastPreview()
+    const beforeLabel = sit.NewLabel("")
+    compare.Append(compareColumn(gio.Gettext("Before"), before, beforeLabel))
+    const after = NewContrastPreview()
+    const afterLabel = sit.NewLabel("")
+    compare.Append(compareColumn(gio.Gettext("After"), after, afterLabel))
+    const compareRow = plainRow(compare)
+    group.AddRow(compareRow)
+    const result = sinty.NewActionRow("", "")
+    result.Row.SetActivatable(false)
+    const swatch = NewSwatch(28, 28, 8.0)
+    swatch.Area.SetValign(.Center)
+    swatch.Area.SetMarginEnd(12)
+    result.AddPrefix(swatch.Area)
+    const copy = copyButton(fn() void { copyFix() })
+    copy.SetTooltipText(gio.Gettext("Copy Suggested Color (Ctrl+Shift+J)"))
+    result.AddSuffix(copy)
+    const apply = sit.NewButtonWithLabel(gio.Gettext("Apply"))
+    apply.AddCssClass("suggested-action")
+    apply.SetValign(.Center)
+    apply.SetTooltipText(gio.Gettext("Apply Contrast Fix (Ctrl+J)"))
+    discard apply.OnClicked(fn() void { applyFix() })
+    result.AddSuffix(apply)
+    group.AddRow(result.AsWidget())
+    fixParts {
+        level = level compare = compareRow before = before after = after beforeLabel = beforeLabel
+        afterLabel = afterLabel result = result swatch = swatch copy = copy apply = apply
+    }
+}
+
+fn buildVision(group sinty.PreferencesGroup) void {
+    for kind in Deficiencies() {
+        const row = sinty.NewActionRow(DeficiencyLabel(kind), DeficiencyDescription(kind))
+        row.Row.SetActivatable(false)
+        const strip = sit.NewBox(.Horizontal, 4)
+        strip.SetValign(.Center)
+        strip.SetMarginEnd(12)
+        row.AddSuffix(strip)
+        const ratio = sit.NewLabel("")
+        ratio.AddCssClass("caption")
+        ratio.AddCssClass("dim-label")
+        ratio.AddCssClass("colorpicker-mono")
+        ratio.SetWidthChars(7)
+        ratio.SetXalign(1.0)
+        ratio.SetMarginEnd(12)
+        row.AddSuffix(ratio)
+        const swatch = NewSwatch(40, 40, 10.0)
+        swatch.Area.SetValign(.Center)
+        row.AddSuffix(swatch.Area)
+        const parts = visionRow { kind = kind swatch = swatch strip = strip ratio = ratio }
+        picker.Edit(fn(&state pickerState) void capture(parts) { state.visions.Push(parts) })
+        group.AddRow(row.AsWidget())
+    }
+}
+
+fn buildHistory(group sinty.PreferencesGroup) historyParts {
+    const clear = sit.NewButtonWithLabel(gio.Gettext("Clear"))
+    clear.SetValign(.Center)
+    discard clear.OnClicked(fn() void { confirmClear() })
+    group.AddHeaderSuffix(clear)
+    const inner = sit.NewBox(.Vertical, 0)
+    setMargins(inner, 12)
+    const swatches = sit.NewFlowBox()
+    swatches.SetSelectionMode(.None)
+    swatches.SetMaxChildrenPerLine(50)
+    swatches.SetMinChildrenPerLine(4)
+    swatches.SetColumnSpacing(8)
+    swatches.SetRowSpacing(8)
+    swatches.SetHomogeneous(true)
+    inner.Append(swatches)
+    const empty = sit.NewLabel(gio.Gettext("No colors picked."))
+    empty.AddCssClass("dim-label")
+    empty.SetXalign(0.0)
+    inner.Append(empty)
+    group.AddRow(plainRow(inner))
+    historyParts { swatches = swatches empty = empty clear = clear }
+}
+
+fn chipTooltip(color Color, copies bool) String {
+    if copies return filled(gio.Gettext("%s, click to copy"), shownHex(color))
+    shownHex(color) + "  " + NameOf(color)
+}
+
+/// A swatch that acts on its color when clicked and has a menu of its own.
+fn chip(color Color, size i32, shown Color, copies bool, saved bool) sit.Button {
+    const button = sit.NewButton()
+    button.AddCssClass("colorpicker-chip")
+    const swatch = NewSwatch(size, size, 10.0)
+    swatch.SetColor(shown)
+    button.SetChild(swatch.Area)
+    button.SetTooltipText(chipTooltip(color, copies))
+    button.UpdateProperty(.Label, sit.AccessibleString(shownHex(color)))
+    discard button.OnClicked(fn() void capture(color, copies) {
+        if copies {
+            copyText(shownHex(color))
+            return
+        }
+        applyColor(color, true)
+    })
+    const click = sit.NewGestureClick()
+    click.SetButton(3)
+    discard click.OnPressed(fn(count i32, x f64, y f64) void capture(button, color, saved) {
+        discard count
+        chipMenu(button, color, x, y, saved)
+    })
+    button.AddController(click)
+    const press = sit.NewGestureLongPress()
+    discard press.OnPressed(fn(x f64, y f64) void capture(button, color, saved) { chipMenu(button, color, x, y, saved) })
+    button.AddController(press)
+    button
+}
+
+/// Shows a menu and takes it off its anchor once it closes.
+fn popup(menu sinty.ContextMenu) void {
+    const popover = menu.Popover
+    discard popover.OnClosed(fn() void capture(popover) {
+        discard sit.AddIdle(200, fn() bool capture(popover) {
+            if popover.IsAlive() { popover.Unparent() }
+            false
+        })
+    })
+    menu.Popup()
+}
+
+fn chipMenu(anchor sit.Button, color Color, x f64, y f64, saved bool) void {
+    const menu = sinty.NewContextMenu(anchor)
+    menu.AddItem(gio.Gettext("Use This Color"), "color-select-symbolic", fn() void capture(color) { applyColor(color, true) })
+    menu.AddItem(gio.Gettext("Copy Hex"), "edit-copy-symbolic", fn() void capture(color) { copyText(shownHex(color)) })
+    menu.AddItem(gio.Gettext("Share…"), "singularity-share-symbolic", fn() void capture(color) { shareColor(color) })
+    if services.CollabInstalled() {
+        menu.AddItem(gio.Gettext("Send to…"), "document-send-symbolic", fn() void capture(anchor, color) { sendColor(anchor, color) })
+    }
+    menu.AddItem(gio.Gettext("Use as Contrast Background"), "object-flip-horizontal-symbolic", fn() void capture(color) {
+        setContrastBack(color)
+        updateContrast()
+        scheduleSave()
+    })
+    if saved {
+        menu.AddSeparator()
+        menu.AddStyledItem(gio.Gettext("Remove from History"), "user-trash-symbolic", "destructive", fn() void capture(color) {
+            forgetColor(color)
+        })
+    } else {
+        menu.AddItem(gio.Gettext("Add to History"), "document-save-symbolic", fn() void capture(color) { keepColor(color) })
+    }
+    menu.PointAt(num.Int(x), num.Int(y))
+    popup(menu)
+}
+
+fn keepColor(color Color) void {
+    saveColor(color)
+    showToast(gio.Gettext("Added to history"))
+}
+
+fn shareColor(color Color) void {
+    const window = currentPicker() else { return }
+    discard services.ShareText(window.Frame.Window, shownHex(color), gio.Gettext("Color"))
+}
+
+fn sendColor(anchor sit.Button, color Color) void {
+    const code = shownHex(color)
+    services.CollabSendTo(anchor, "Color", code, code, code, fn(person services.CollabPerson) void {
+        showToast(filled(gio.Gettext("Sent to %s"), person.Name))
+    })
+}
+
+fn styledEditorBox() sit.Box {
+    const box = sit.NewBox(.Vertical, 14)
+    box.SetSizeRequest(320, -1)
+    box
+}
+
+fn noFocus(flow sit.FlowBox, top bool) void {
+    var index = 0
+    while true {
+        const child = flow.GetChildAtIndex(index) else { break }
+        child.SetFocusable(false)
+        if top { child.SetValign(.Start) }
+        index += 1
+    }
+}
+
+/// Opens the Color Picker window without presenting it; moved holds the state of a window from another device.
+fn NewPickerWindow(host sinty.AppHost, moved Option<sinty.Variant>) PickerWindow {
+    picker.Edit(fn(&state pickerState) void { state = newPickerState() })
+    const settings = preferences()
+    const vision = DeficiencyFromId(settings.GetString("vision"))
+    picker.Edit(fn(&state pickerState) void capture(vision) { state.vision = vision })
+    const hasState = match moved {
+        Some(data): adoptState(data)
+        None: loadState()
+    }
+    const frame = host.NewWindow(gio.Gettext("Color Picker"), 1000, 780)
+    const images = sit.NewStack()
+    images.SetTransitionType(.Crossfade)
+    discard images.AddNamed(buildImageEmpty().Root, "empty")
+    const image = buildImageParts()
+    const imageColumn = pageColumn()
+    imageColumn.Append(image.group.AsWidget())
+    imageColumn.Append(image.palette.AsWidget())
+    discard images.AddNamed(scrolled(imageColumn), "loaded")
+    const flow = sit.NewFlowBox()
+    flow.SetSelectionMode(.None)
+    flow.SetMinChildrenPerLine(1)
+    flow.SetMaxChildrenPerLine(2)
+    flow.SetColumnSpacing(24)
+    flow.SetRowSpacing(12)
+    flow.SetHomogeneous(false)
+    flow.SetValign(.Start)
+    const editorBox = styledEditorBox()
+    const editor = buildEditor(editorBox)
+    flow.Append(editorBox)
+    const formats = sinty.NewDescribedPreferencesGroup(gio.Gettext("Formats"), gio.Gettext("Click a value to copy it"))
+    formats.AsWidget().SetHexpand(true)
+    formats.AsWidget().SetSizeRequest(340, -1)
+    const name = buildFormats(formats)
+    flow.Append(formats.AsWidget())
+    noFocus(flow, true)
+    const column = pageColumn()
+    column.Append(flow)
+    const paletteGroup = sinty.NewPreferencesGroup(gio.Gettext("Palette"))
+    const palette = buildPalette(paletteGroup)
+    column.Append(paletteGroup.AsWidget())
+    const contrastGroup = sinty.NewDescribedPreferencesGroup(
+        gio.Gettext("Contrast"),
+        gio.Gettext("How readable this color is as text on a background, following WCAG 2")
+    )
+    const contrast = buildContrast(contrastGroup)
+    column.Append(contrastGroup.AsWidget())
+    const fixGroup = sinty.NewDescribedPreferencesGroup(
+        gio.Gettext("Contrast Fix"),
+        gio.Gettext("The nearest color that passes, found by changing only its lightness and keeping its hue and chroma")
+    )
+    const fix = buildFix(fixGroup)
+    column.Append(fixGroup.AsWidget())
+    const visionGroup = sinty.NewDescribedPreferencesGroup(
+        gio.Gettext("Color Vision"),
+        gio.Gettext("How this color, its palette and its contrast look with color blindness")
+    )
+    buildVision(visionGroup)
+    column.Append(visionGroup.AsWidget())
+    const historyGroup = sinty.NewDescribedPreferencesGroup(
+        gio.Gettext("History"),
+        gio.Gettext("Colors you picked or entered, newest first")
+    )
+    const history = buildHistory(historyGroup)
+    column.Append(historyGroup.AsWidget())
+    const views = sit.NewStack()
+    views.SetTransitionType(.Crossfade)
+    discard views.AddTitled(scrolled(column), "color", gio.Gettext("Color"))
+    discard views.AddTitled(images, "image", gio.Gettext("Image"))
+    const last = settings.GetString("last-view")
+    if views.GetChildByName(last).IsSome() { views.SetVisibleChildName(last) }
+    discard views.OnVisibleChildName(fn() void capture(views) {
+        discard preferences().SetString("last-view", views.GetVisibleChildName())
+        updateViewActions()
+    })
+    const stack = sit.NewStack()
+    stack.SetTransitionType(.Crossfade)
+    discard stack.AddNamed(buildWelcome().Root, "welcome")
+    discard stack.AddNamed(views, "main")
+    const overlay = sit.NewOverlay()
+    overlay.SetChild(stack)
+    const toast = buildToast()
+    overlay.AddOverlay(toast)
+    frame.SetContent(overlay)
+    const switcher = sinty.NewBubbleSwitcher()
+    switcher.SetStack(views)
+    frame.AddBubbleWidget(switcher.Root)
+    discard frame.AddBubbleIcon("document-open-symbolic", gio.Gettext("Open an Image (Ctrl+O)"), fn() void { openImage() })
+    const pickBubble = frame.AddBubbleIcon("color-select-symbolic", gio.Gettext("Pick a Color (Ctrl+P)"), fn() void { pickColor() })
+    discard frame.AddBubbleIcon("document-edit-symbolic", gio.Gettext("Enter a Color (Ctrl+L)"), fn() void { enterColor() })
+    const copyBubble = frame.AddBubbleIcon(
+        "edit-copy-symbolic", gio.Gettext("Copy Hex (Ctrl+Shift+C)"), fn() void { copyFormat(.Hex) }
+    )
+    const shareBubble = frame.AddBubbleIcon(
+        "singularity-share-symbolic", gio.Gettext("Share"), fn() void { shareColor(currentColor()) }
+    )
+    const window = PickerWindow {
+        Frame = frame overlay = overlay stack = stack views = views images = images switcher = switcher
+        pickBubble = pickBubble copyBubble = copyBubble shareBubble = shareBubble toast = toast image = image
+        editor = editor nameRow = name.row nameSwatch = name.swatch palette = palette contrast = contrast
+        fix = fix history = history
+    }
+    shownPicker.Edit(fn(&shown Option<PickerWindow>) void capture(window) { shown = .Some(window) })
+    addActions(window)
+    followSettings(window)
+    setupDrop(window)
+    discard frame.Window.OnCloseRequest(fn() bool {
+        saveState()
+        false
+    })
+    discard frame.Window.OnDestroy(fn() void capture(frame) { forgetPicker(frame) })
+    applyColor(currentColor(), true)
+    fillHistory()
+    updateViewActions()
+    const restoring = restoreImage()
+    showPage(if hasState || restoring || savedColors().Len() > 0 { "main" } else { "welcome" })
+    window
+}
+
+fn forgetPicker(frame sinty.AppWindow) void {
+    const window = currentPicker() else { return }
+    if !sameWindow(window.Frame.Window, frame.Window) return
+    shownPicker.Edit(fn(&shown Option<PickerWindow>) void { shown = .None })
+    cancelTimers()
+}
+
+fn cancelTimers() void {
+    const timers = picker.Edit(fn(&state pickerState) [2]u32 {
+        const running = [state.toastTimer, state.saveTimer]
+        state.toastTimer = 0
+        state.saveTimer = 0
+        running
+    })
+    for timer in timers {
+        if timer != 0 { discard sit.RemoveSource(timer) }
+    }
+}
+
+fn buildToast() sit.Label {
+    const toast = sit.NewLabel("")
+    toast.AddCssClass("colorpicker-toast")
+    toast.SetHalign(.Center)
+    toast.SetValign(.End)
+    toast.SetMarginBottom(28)
+    toast.SetCanTarget(false)
+    toast.SetEllipsize(.Middle)
+    toast.SetMaxWidthChars(48)
+    toast.SetVisible(false)
+    toast
+}
+
+fn followSettings(window PickerWindow) void {
+    const spin = window.image.count
+    const level = window.fix.level
+    discard preferences().OnChanged("palette-size", fn(key String) void capture(spin) {
+        discard key
+        if !spin.IsAlive() return
+        const wanted = preferences().GetInt("palette-size")
+        if spin.GetValueAsInt() != wanted { spin.SetValue(num.Real(wanted)) }
+    })
+    discard preferences().OnChanged("contrast-level", fn(key String) void capture(level) {
+        discard key
+        if !level.AsWidget().IsAlive() return
+        level.SetCurrentValue(preferences().GetString("contrast-level"))
+        updateFix()
+    })
+}
+
+fn addActions(window PickerWindow) void {
+    const frame = window.Frame
+    frame.AddCommand("pick", fn() void { pickColor() })
+    frame.AddCommand("enter", fn() void { enterColor() })
+    frame.AddCommand("copy-hex", fn() void { copyFormat(.Hex) })
+    frame.AddCommand("paste", fn() void { pasteColor() })
+    frame.AddCommand("remember", fn() void { keepColor(currentColor()) })
+    frame.AddCommand("clear-history", fn() void { confirmClear() })
+    frame.AddCommand("swap-contrast", fn() void { swapContrast() })
+    frame.AddCommand("open-image", fn() void { openImage() })
+    frame.AddCommand("paste-image", fn() void { pasteImage() })
+    frame.AddCommand("close-image", fn() void { closeImage() })
+    frame.AddCommand("export-palette", fn() void {
+        exportPaletteAs(PaletteFormatFromId(preferences().GetString("export-format")))
+    })
+    frame.AddCommand("palette-to-history", fn() void { paletteToHistory() })
+    frame.AddCommand("apply-fix", fn() void { applyFix() })
+    frame.AddCommand("copy-fix", fn() void { copyFix() })
+    frame.AddCommand("show-color", fn() void { showView("color") })
+    frame.AddCommand("show-image", fn() void { showView("image") })
+    frame.AddCommand("close", fn() void capture(frame) { frame.Window.Close() })
+    frame.AddChoiceCommand("vision", DeficiencyId(currentVision()), fn(id String) void { setVision(DeficiencyFromId(id)) })
+    const upper = sit.NewSimpleActionStateful("uppercase-hex", .None, gvariant.Bool(upperHex()))
+    discard upper.OnActivate(fn(parameter Option<gvariant.Variant>) void capture(upper) {
+        discard parameter
+        const on = picker.Edit(fn(&state pickerState) bool {
+            state.upper = !state.upper
+            state.upper == true
+        })
+        upper.SetState(gvariant.Bool(on))
+        updateDetails()
+        fillImagePalette()
+        scheduleSave()
+    })
+    const commands = frame.ApplicationWindow() else { return }
+    commands.AddAction(upper)
+}
+
+fn showPage(name String) void {
+    const window = currentPicker() else { return }
+    window.stack.SetVisibleChildName(name)
+    updateViewActions()
+}
+
+fn showView(name String) void {
+    const window = currentPicker() else { return }
+    window.views.SetVisibleChildName(name)
+    showPage("main")
+}
+
+fn onView(name String) bool {
+    const window = currentPicker() else { return false }
+    window.stack.GetVisibleChildName() == "main" && window.views.GetVisibleChildName() == name
+}
+
+/// The suggestion of the contrast fix when it can be applied.
+fn usableSuggestion() Option<ContrastSuggestion> {
+    const found = picker.With(fn(state pickerState) Option<ContrastSuggestion> { state.suggestion })
+    const suggestion = found else { return .None }
+    if !suggestion.Found || suggestion.AlreadyPasses return .None
+    .Some(suggestion)
+}
+
+fn updateViewActions() void {
+    const window = currentPicker() else { return }
+    const onColor = onView("color")
+    window.switcher.Root.SetVisible(window.stack.GetVisibleChildName() == "main")
+    window.copyBubble.SetVisible(onColor)
+    window.shareBubble.SetVisible(onColor)
+    const hasPalette = onColor || (onView("image") && hasImage())
+    const frame = window.Frame
+    frame.EnableCommand("export-palette", hasPalette)
+    frame.EnableCommand("palette-to-history", hasPalette)
+    frame.EnableCommand("close-image", hasImage())
+    const fixable = usableSuggestion().IsSome()
+    frame.EnableCommand("apply-fix", fixable)
+    frame.EnableCommand("copy-fix", fixable)
+}
+
+/// Makes a color the current one, moving the wheel to it when asked.
+fn applyColor(color Color, syncWheel bool) void {
+    const window = currentPicker() else { return }
+    picker.Edit(fn(&state pickerState) void capture(color) { state.current = color })
+    setSyncing(true)
+    const wheel = window.editor.wheel
+    if syncWheel {
+        const now = wheel.Value()
+        const hsv = color.ToHsv()
+        const hue = if hsv.Y < 0.000001 || hsv.Z < 0.000001 { now.Hue } else { hsv.X }
+        const saturation = if hsv.Z < 0.000001 { now.Saturation } else { hsv.Y }
+        wheel.SetHsv(hue, saturation, hsv.Z)
+    }
+    window.editor.brightness.SetValue(wheel.Value().Brightness * 100.0)
+    window.editor.opacity.SetValue(color.A * 100.0)
+    setSyncing(false)
+    updateDetails()
+    scheduleSave()
+}
+
+fn setClass(widget sit.Widget, name String, on bool) void {
+    if on {
+        widget.AddCssClass(name)
+        return
+    }
+    widget.RemoveCssClass(name)
+}
+
+fn updateDetails() void {
+    const window = currentPicker() else { return }
+    const color = currentColor()
+    const editor = window.editor
+    editor.swatch.SetColor(color)
+    editor.code.SetLabel(shownHex(color))
+    const nearest = NearestName(color)
+    editor.name.SetLabel(nearest.Name)
+    const solid = color.Over(White())
+    const light = ContrastRatio(White(), solid) <= ContrastRatio(Black(), solid)
+    setClass(editor.code, "colorpicker-on-light", light)
+    setClass(editor.name, "colorpicker-on-light", light)
+    const rows = picker.With(fn(state pickerState) col.Vec<sinty.ActionRow> { copyRows(state.formatRows) })
+    const kinds = AllFormats()
+    var index usize = 0
+    rows.Each(fn(at i32, row sinty.ActionRow) void capture(color, kinds, &index) {
+        discard at
+        row.SetSubtitle(FormatColor(color, kinds[index], upperHex()))
+        index += 1
+    })
+    window.nameRow.SetSubtitle(
+        if nearest.Distance < 0.5 { text.Copy(nearest.Name) } else { filled(gio.Gettext("Close to %s"), nearest.Name) }
+    )
+    match LookupColor(nearest.Name) {
+        Some(found): window.nameSwatch.SetColor(found)
+        None: {}
+    }
+    fillPalette()
+    updateContrast()
+}
+
+fn copyRows(rows col.Vec<sinty.ActionRow>) col.Vec<sinty.ActionRow> {
+    var copy = col.NewVec<sinty.ActionRow>()
+    rows.Each(fn(index i32, row sinty.ActionRow) void capture(&copy) {
+        discard index
+        copy.Push(row)
+    })
+    copy
+}
+
+fn codeLabel(value String) sit.Label {
+    const label = sit.NewLabel(value)
+    label.AddCssClass("caption")
+    label.AddCssClass("colorpicker-mono")
+    label.SetSelectable(true)
+    label
+}
+
+fn fillPalette() void {
+    const window = currentPicker() else { return }
+    const box = window.palette
+    clearBox(box)
+    GeneratePalette(currentColor(), currentHarmony(), 6).Each(fn(index i32, color Color) void capture(box) {
+        discard index
+        const cell = sit.NewBox(.Vertical, 6)
+        const button = chip(color, 56, color, false, false)
+        button.SetHalign(.Center)
+        cell.Append(button)
+        cell.Append(codeLabel(shownHex(color)))
+        box.Append(cell)
+    })
+}
+
+fn updateContrast() void {
+    const window = currentPicker() else { return }
+    const color = currentColor()
+    const back = contrastBack()
+    window.contrast.preview.SetColors(color, back)
+    window.contrast.back.SetColor(sinty.Rgba(back.R, back.G, back.B, back.A))
+    const ratio = ContrastRatio(color, back)
+    window.contrast.ratio.SetLabel(FormatRatio(ratio))
+    const labels = picker.With(fn(state pickerState) col.Vec<sit.Label> {
+        var copy = col.NewVec<sit.Label>()
+        state.verdicts.Each(fn(index i32, label sit.Label) void capture(&copy) {
+            discard index
+            copy.Push(label)
+        })
+        copy
+    })
+    const needs = verdictNeeds()
+    var index usize = 0
+    labels.Each(fn(at i32, label sit.Label) void capture(ratio, needs, &index) {
+        discard at
+        const pass = ratio >= needs[index]
+        index += 1
+        label.SetLabel(if pass { gio.Gettext("Pass") } else { gio.Gettext("Fail") })
+        setClass(label, "colorpicker-pass", pass)
+        setClass(label, "colorpicker-fail", !pass)
+    })
+    updateFix()
+    updateVision()
+}
+
+fn updateFix() void {
+    const window = currentPicker() else { return }
+    const settings = preferences()
+    const aaa = settings.GetString("contrast-level") == "aaa"
+    const large = settings.GetBoolean("contrast-large-text")
+    const forBack = settings.GetString("contrast-adjust") == "background"
+    const target = RequiredContrast(aaa, large)
+    const color = currentColor()
+    const back = contrastBack()
+    const suggestion = if forBack {
+        SuggestContrast(back, color.Over(back.Over(White())), target)
+    } else {
+        SuggestContrast(color, back, target)
+    }
+    picker.Edit(fn(&state pickerState) void capture(suggestion, forBack) {
+        state.suggestion = .Some(suggestion)
+        state.suggestionForBack = forBack
+    })
+    const fix = window.fix
+    const usable = suggestion.Found && !suggestion.AlreadyPasses
+    fix.compare.SetVisible(usable)
+    fix.swatch.Area.SetVisible(usable)
+    fix.copy.SetVisible(usable)
+    fix.apply.SetVisible(usable)
+    const level = (if aaa { "AAA" } else { "AA" }) + " " +
+        (if large { gio.Gettext("for large text") } else { gio.Gettext("for normal text") })
+    if suggestion.AlreadyPasses {
+        fix.result.SetTitle(gio.Gettext("Already Passes"))
+        fix.result.SetSubtitle(filled3(
+            gio.Gettext("This pair reaches %s, and %s needs %s."), FormatRatio(suggestion.Before), level, FormatRatio(target)
+        ))
+    }
+    if !suggestion.AlreadyPasses && !suggestion.Found {
+        fix.result.SetTitle(gio.Gettext("No Color Found"))
+        fix.result.SetSubtitle(filled(
+            gio.Gettext("No lightness of this color reaches %s here. Change the other color or choose a lower level."),
+            FormatRatio(target)
+        ))
+    }
+    if usable { showSuggestion(fix, suggestion, forBack, level) }
+    updateViewActions()
+}
+
+fn showSuggestion(fix fixParts, suggestion ContrastSuggestion, forBack bool, level String) void {
+    const color = currentColor()
+    const back = contrastBack()
+    if forBack {
+        fix.before.SetColors(color, suggestion.Original)
+        fix.after.SetColors(color, suggestion.Suggested)
+    } else {
+        fix.before.SetColors(suggestion.Original, back)
+        fix.after.SetColors(suggestion.Suggested, back)
+    }
+    fix.beforeLabel.SetLabel(FormatRatio(suggestion.Before) + "  " + shownHex(suggestion.Original))
+    fix.afterLabel.SetLabel(FormatRatio(suggestion.After) + "  " + shownHex(suggestion.Suggested))
+    fix.swatch.SetColor(suggestion.Suggested)
+    const part = if forBack { gio.Gettext("background") } else { gio.Gettext("text color") }
+    fix.result.SetTitle(filled2(gio.Gettext("Suggested %s: %s"), part, shownHex(suggestion.Suggested)))
+    const template = if suggestion.ChromaKept {
+        gio.Gettext("Reaches %s. Lightness %s%% becomes %s%%, hue and chroma stay the same.")
+    } else {
+        gio.Gettext("Reaches %s. Lightness %s%% becomes %s%%, with less chroma so the color can be shown.")
+    }
+    fix.result.SetSubtitle(filled3(
+        template, level, Number(suggestion.LightnessBefore * 100.0, 1), Number(suggestion.LightnessAfter * 100.0, 1)
+    ))
+}
+
+fn applyFix() void {
+    const suggestion = usableSuggestion() else { return }
+    if picker.With(fn(state pickerState) bool { state.suggestionForBack }) {
+        setContrastBack(suggestion.Suggested)
+        updateContrast()
+        scheduleSave()
+    } else {
+        saveColor(suggestion.Suggested)
+        applyColor(suggestion.Suggested, true)
+    }
+    showToast(filled(gio.Gettext("Contrast fixed: %s"), FormatRatio(suggestion.After)))
+}
+
+fn copyFix() void {
+    const suggestion = usableSuggestion() else { return }
+    copyText(shownHex(suggestion.Suggested))
+}
+
+fn updateVision() void {
+    const color = currentColor()
+    const palette = GeneratePalette(color, currentHarmony(), 6)
+    const solidBack = contrastBack().Over(White())
+    const solidFront = color.Over(solidBack)
+    const rows = picker.With(fn(state pickerState) col.Vec<visionRow> {
+        var copy = col.NewVec<visionRow>()
+        state.visions.Each(fn(index i32, row visionRow) void capture(&copy) {
+            discard index
+            copy.Push(row)
+        })
+        copy
+    })
+    rows.Each(fn(index i32, row visionRow) void capture(color, palette, solidBack, solidFront) {
+        discard index
+        row.swatch.SetColor(Simulate(color, row.kind))
+        clearBox(row.strip)
+        palette.Each(fn(at i32, shade Color) void capture(row) {
+            discard at
+            const small = NewSwatch(20, 20, 6.0)
+            small.SetColor(Simulate(shade, row.kind))
+            small.Area.SetTooltipText(shownHex(shade))
+            row.strip.Append(small.Area)
+        })
+        const ratio = ContrastRatio(Simulate(solidFront, row.kind), Simulate(solidBack, row.kind))
+        row.ratio.SetLabel(FormatRatio(ratio))
+        row.ratio.SetTooltipText(filled(gio.Gettext("Contrast with the background as seen with %s"), DeficiencyLabel(row.kind)))
+    })
+}
+
+fn setVision(kind Deficiency) void {
+    const window = currentPicker() else { return }
+    picker.Edit(fn(&state pickerState) void capture(kind) { state.vision = kind })
+    const id = DeficiencyId(kind)
+    if preferences().GetString("vision") != id { discard preferences().SetString("vision", id) }
+    window.Frame.SetChoice("vision", id)
+    if window.image.vision.CurrentValue() != id { window.image.vision.SetCurrentValue(id) }
+    updateImageView()
+}
+
+fn updateImageView() void {
+    const window = currentPicker() else { return }
+    const kind = currentVision()
+    const shown = picker.Edit(fn(&state pickerState) Option<sit.Texture> capture(kind) {
+        const held = replace state.image with .None else { return .None }
+        var image = held
+        const texture = image.Texture(kind)
+        state.image = .Some($image)
+        texture
+    })
+    const texture = shown else { return }
+    window.image.picture.SetPaintable(texture)
+    fillImagePalette()
+}
+
+/// The dominant colors of the image shown, empty without an image.
+fn imagePalette() col.Vec<PaletteColor> {
+    const window = currentPicker() else { return col.NewVec<PaletteColor>() }
+    const count = window.image.count.GetValueAsInt()
+    picker.Edit(fn(&state pickerState) col.Vec<PaletteColor> capture(count) {
+        const held = replace state.image with .None else { return col.NewVec<PaletteColor>() }
+        var image = held
+        const colors = image.Palette(count)
+        state.image = .Some($image)
+        colors
+    })
+}
+
+fn fillImagePalette() void {
+    const window = currentPicker() else { return }
+    const parts = window.image
+    parts.swatches.RemoveAll()
+    if !hasImage() return
+    const kind = currentVision()
+    const colors = imagePalette()
+    colors.Each(fn(index i32, entry PaletteColor) void capture(parts, kind) {
+        discard index
+        const cell = sit.NewBox(.Vertical, 4)
+        const button = chip(entry.Shade, 56, Simulate(entry.Shade, kind), true, false)
+        button.SetHalign(.Center)
+        cell.Append(button)
+        cell.Append(codeLabel(shownHex(entry.Shade)))
+        const share = sit.NewLabel(Number(entry.Share * 100.0, 1) + "%")
+        share.AddCssClass("caption")
+        share.AddCssClass("dim-label")
+        cell.Append(share)
+        parts.swatches.Append(cell)
+    })
+    noFocus(parts.swatches, false)
+    parts.palette.SetDescription(counted(
+        "%d color, largest share first. Click a color to copy it.",
+        "%d colors, largest share first. Click a color to copy it.",
+        colors.Len()
+    ))
+    parts.note.SetVisible(kind != .None)
+    parts.note.SetLabel(filled(
+        gio.Gettext("Swatches and image show how they look with %s. The hex codes are the real colors."),
+        DeficiencyLabel(kind)
+    ))
+}
+
+fn counted(one String, many String, count i32) String {
+    const plural = u64.From(count) else { 0 }
+    gio.StrdupPrintf(gio.Ngettext(one, many, plural), [gio.PrintfD(i64.From(count))])
+}
+
+fn setImage($image LoadedImage) void {
+    const window = currentPicker() else { return }
+    window.image.group.SetTitle(image.Title)
+    window.image.group.SetDescription(gio.StrdupPrintf(
+        gio.Gettext("%d by %d pixels"),
+        [gio.PrintfD(i64.From(image.SourceWidth)), gio.PrintfD(i64.From(image.SourceHeight))]
+    ))
+    var shown Option<LoadedImage> = .Some($image)
+    picker.Edit(fn(&state pickerState) void capture(&shown) { state.image = replace shown with .None })
+    updateImageView()
+    window.images.SetVisibleChildName("loaded")
+    showView("image")
+    updateViewActions()
+}
+
+fn closeImage() void {
+    if !hasImage() return
+    const window = currentPicker() else { return }
+    picker.Edit(fn(&state pickerState) void { state.image = .None })
+    window.image.picture.UnsetPaintable()
+    fillImagePalette()
+    window.images.SetVisibleChildName("empty")
+    discard preferences().SetString("last-image", "")
+    updateViewActions()
+}
+
+fn pastedPath() String { gio.BuildFilename4(gio.XdgUserCacheDir(), "singularity", "colorpicker", "pasted.png") }
+
+fn restoredTitle(path String) String {
+    if path == pastedPath() return gio.Gettext("Pasted Image")
+    ""
+}
+
+fn showNoImage() void {
+    const window = currentPicker() else { return }
+    window.images.SetVisibleChildName("empty")
+}
+
+fn restoreImage() bool {
+    const last = preferences().GetString("last-image")
+    if last == "" || !gio.FileTest(last, gio.FileTestIsRegular()) {
+        showNoImage()
+        return false
+    }
+    loadImageFile(last, restoredTitle(last), true)
+    true
+}
+
+fn wasDismissed(problem sit.DialogError) Option<String> {
+    match problem {
+        Dismissed: .None
+        Cancelled: .None
+        Failed(message): .Some(text.Copy(message))
+    }
+}
+
+fn openImage() void {
+    const window = currentPicker() else { return }
+    const dialog = sit.NewFileDialog()
+    dialog.SetTitle(gio.Gettext("Open an Image"))
+    const filter = sit.NewFileFilter()
+    filter.SetName(gio.Gettext("Images"))
+    filter.AddImageFormats()
+    dialog.SetFilters([filter])
+    dialog.SetDefaultFilter(filter)
+    dialog.OpenAsync(.Some(window.Frame.Window), .None, fn(source sit.FileDialog, $result sit.FileDialogResult) void {
+        match source.OpenFinish($result) {
+            Ok(path): loadImageFile(path, "", false)
+            Err(problem): {
+                match wasDismissed(problem) {
+                    Some(message): reportError(gio.Gettext("Can't Open the Image"), message)
+                    None: {}
+                }
+            }
+        }
+    })
+}
+
+/// Counts a new load, which makes the answers of earlier ones stale.
+fn nextLoad() i32 {
+    picker.Edit(fn(&state pickerState) i32 {
+        state.loads += 1
+        state.loads + 0
+    })
+}
+
+fn staleLoad(serial i32) bool { picker.With(fn(state pickerState) bool capture(serial) { state.loads != serial }) }
+
+fn rememberImage() void {
+    const path = imagePath()
+    if path != "" { discard preferences().SetString("last-image", path) }
+}
+
+fn loadImageFile(path String, title String, quiet bool) void {
+    const serial = nextLoad()
+    const name = gio.PathBasename(path)
+    LoadImageFile(path, title, fn($result Result<LoadedImage, String>) void capture(serial, quiet, $name) {
+        const late = staleLoad(serial)
+        match result {
+            Ok(image): {
+                if late return
+                setImage($image)
+                rememberImage()
+            }
+            Err(message): {
+                if late return
+                if quiet {
+                    discard preferences().SetString("last-image", "")
+                    showNoImage()
+                    return
+                }
+                reportError(
+                    gio.Gettext("Can't Open the Image"),
+                    filled2(gio.Gettext("%s is not a readable image: %s"), name, message)
+                )
+            }
+        }
+    })
+}
+
+fn loadTexture(texture sit.Texture) void {
+    discard nextLoad()
+    const loaded = imageOfTexture(texture, gio.Gettext("Pasted Image"), "") else error {
+        reportError(gio.Gettext("Can't Use the Image"), error)
+        return
+    }
+    var image = $loaded
+    match image.RememberAs(pastedPath()) {
+        Ok: { discard preferences().SetString("last-image", pastedPath()) }
+        Err(message): {
+            gio.Warning("singularity-colorpicker", "colorpicker: " + message)
+            discard preferences().SetString("last-image", "")
+        }
+    }
+    setImage($image)
+}
+
+fn pasteImage() void {
+    const window = currentPicker() else { return }
+    window.Frame.Window.GetClipboard().ReadTextureAsync(.None, fn(source sit.Clipboard, $result sit.ClipboardReadResult) void {
+        match source.ReadTextureFinish($result) {
+            Ok(texture): loadTexture(texture)
+            Err(problem): {
+                discard problem
+                pasteImageFile(source)
+            }
+        }
+    })
+}
+
+fn pasteImageFile(clipboard sit.Clipboard) void {
+    clipboard.ReadFilesAsync(.None, fn(source sit.Clipboard, $result sit.ClipboardReadResult) void {
+        match source.ReadFilesFinish($result) {
+            Ok(found): {
+                var files = $found
+                match files.PopFront() {
+                    Some(path): {
+                        loadImageFile(path, "", false)
+                        return
+                    }
+                    None: {}
+                }
+            }
+            Err(problem): { discard problem }
+        }
+        showToast(gio.Gettext("The clipboard does not hold an image"))
+    })
+}
+
+fn setupDrop(window PickerWindow) void {
+    const target = sit.NewDropTarget(sit.ContentTypeFileList(), 1)
+    target.SetGtypes([sit.ContentTypeFileList(), sit.ContentTypeTexture()])
+    discard target.OnDrop(fn(value sit.ContentValue, x f64, y f64) bool {
+        discard x
+        discard y
+        if value.Holds(sit.ContentTypeFileList()) {
+            var files = value.GetFiles()
+            const path = files.PopFront() else { return false }
+            loadImageFile(path, "", false)
+            return true
+        }
+        const texture = value.GetTexture() else { return false }
+        loadTexture(texture)
+        true
+    })
+    window.overlay.AddController(target)
+}
+
+/// The path of the image shown, empty without one.
+fn imagePath() String {
+    picker.With(fn(state pickerState) String {
+        peek<LoadedImage, String>(state.image, fn(image LoadedImage) String { text.Copy(image.Path) }, "")
+    })
+}
+
+fn imageName() String {
+    const title = picker.With(fn(state pickerState) String {
+        peek<LoadedImage, String>(state.image, fn(image LoadedImage) String { text.Copy(image.Title) }, "")
+    })
+    const parts = texts.Split(title, 46)
+    if parts.Len() < 2 || (parts.Len() == 2 && parts.At(0) == "") return title
+    const last = parts.At(parts.Len() - 1)
+    texts.Slice(title, 0, text.ByteLen(title) - text.ByteLen(last) - 1)
+}
+
+/// The palette the visible page shows, as a document to export.
+fn currentPalette() Option<PaletteDocument> {
+    if onView("image") {
+        if !hasImage() return .None
+        var document = NewPaletteDocument(imageName())
+        imagePalette().Each(fn(index i32, entry PaletteColor) void capture(&document) {
+            discard index
+            document.Add(entry.Shade, entry.Shade.Hex())
+        })
+        return .Some(document)
+    }
+    if !onView("color") return .None
+    const kind = currentHarmony()
+    const color = currentColor()
+    var document = NewPaletteDocument(harmonyLabel(kind) + " " + color.SavedHex())
+    GeneratePalette(color, kind, 6).Each(fn(index i32, shade Color) void capture(&document) {
+        discard index
+        document.Add(shade, shade.SavedHex())
+    })
+    .Some(document)
+}
+
+fn paletteToHistory() void {
+    const document = currentPalette() else { return }
+    const count = document.Colors.Len()
+    var index = count - 1
+    while index >= 0 {
+        document.Colors.Visit(index, fn(color Color) void { saveColor(color) })
+        index -= 1
+    }
+    showToast(counted("Saved %d color to history", "Saved %d colors to history", count))
+}
+
+fn formatName(kind PaletteFormat) String {
+    filled2(gio.Gettext("%s (.%s)"), PaletteFormatLabel(kind), PaletteFormatId(kind))
+}
+
+fn exportMenu(anchor sit.Button) void {
+    const menu = sinty.NewContextMenu(anchor)
+    for kind in AllPaletteFormats() {
+        menu.AddItem(formatName(kind), "document-save-as-symbolic", fn() void capture(kind) { exportPaletteAs(kind) })
+    }
+    menu.AddSeparator()
+    menu.AddItem(gio.Gettext("Copy as CSS"), "edit-copy-symbolic", fn() void {
+        const window = currentPicker() else { return }
+        const document = currentPalette() else { return }
+        window.Frame.Window.GetClipboard().SetText(WriteCss(document))
+        showToast(gio.Gettext("Copied the palette as CSS"))
+    })
+    popup(menu)
+}
+
+fn paletteFilter(kind PaletteFormat) sit.FileFilter {
+    const filter = sit.NewFileFilter()
+    filter.SetName(formatName(kind))
+    filter.AddSuffix(PaletteFormatId(kind))
+    filter
+}
+
+fn exportPaletteAs(kind PaletteFormat) void {
+    const window = currentPicker() else { return }
+    const document = currentPalette() else { return }
+    const dialog = sit.NewFileDialog()
+    dialog.SetTitle(gio.Gettext("Export Palette"))
+    dialog.SetInitialName(Slug(document.Name) + "." + PaletteFormatId(kind))
+    const filters = [paletteFilter(.Gpl), paletteFilter(.Ase), paletteFilter(.Css), paletteFilter(.Json)]
+    dialog.SetFilters(filters)
+    const kinds = AllPaletteFormats()
+    var index usize = 0
+    while index < len(kinds) {
+        if kinds[index] == kind { dialog.SetDefaultFilter(filters[index]) }
+        index += 1
+    }
+    dialog.SaveAsync(.Some(window.Frame.Window), .None, fn(source sit.FileDialog, $result sit.FileDialogResult) void capture($document, kind) {
+        match source.SaveFinish($result) {
+            Ok(path): writePalette(document, kind, path)
+            Err(problem): {
+                match wasDismissed(problem) {
+                    Some(message): reportError(gio.Gettext("Can't Export the Palette"), message)
+                    None: {}
+                }
+            }
+        }
+    })
+}
+
+/// Writes a palette in the format its name asks for, or in the chosen one, which then ends the name.
+fn writePalette(document PaletteDocument, wanted PaletteFormat, chosen String) void {
+    var kind = wanted
+    var path = text.Copy(chosen)
+    match PaletteFormatFromPath(gio.PathBasename(chosen)) {
+        Some(found): { kind = found }
+        None: { path = path + "." + PaletteFormatId(wanted) }
+    }
+    const data = WritePalette(document, kind).ToBytes() else { return }
+    gio.FileSetContents(path, data) else error {
+        reportError(gio.Gettext("Can't Export the Palette"), error.Message)
+        return
+    }
+    discard preferences().SetString("export-format", PaletteFormatId(kind))
+    showToast(filled(gio.Gettext("Exported %s"), gio.PathBasename(path)))
+}
+
+fn reportError(title String, message String) void {
+    const window = currentPicker() else { return }
+    const dialog = sinty.NewConfirmDialog(
+        window.Frame.Window, title, "dialog-error-symbolic", message, gio.Gettext("OK"), .Suggested
+    )
+    dialog.Dialog.Window.SetModal(true)
+    dialog.Present()
+}
+
+fn fillHistory() void {
+    const window = currentPicker() else { return }
+    const parts = window.history
+    parts.swatches.RemoveAll()
+    const colors = savedColors()
+    colors.Each(fn(index i32, color Color) void capture(parts) {
+        discard index
+        parts.swatches.Append(chip(color, 40, color, false, true))
+    })
+    const empty = colors.Len() == 0
+    parts.swatches.SetVisible(!empty)
+    parts.empty.SetVisible(empty)
+    parts.clear.SetSensitive(!empty)
+    window.Frame.EnableCommand("clear-history", !empty)
+}
+
+fn swapContrast() void {
+    const back = contrastBack()
+    setContrastBack(currentColor())
+    applyColor(back, true)
+}
+
+/// Marks a pick as running; false when one already is.
+fn beginPick() bool {
+    picker.Edit(fn(&state pickerState) bool {
+        if state.picking return false
+        state.picking = true
+        true
+    })
+}
+
+fn endPick() void { picker.Edit(fn(&state pickerState) void { state.picking = false }) }
+
+fn pickColor() void {
+    const window = currentPicker() else { return }
+    if !beginPick() return
+    window.pickBubble.SetSensitive(false)
+    PickFromScreen(fn(result Result<Color, PickProblem>) void capture(window) {
+        endPick()
+        if window.pickBubble.IsAlive() { window.pickBubble.SetSensitive(true) }
+        match result {
+            Ok(color): {
+                saveColor(color)
+                showColor(color)
+            }
+            Err(problem): reportPickProblem(problem)
+        }
+    })
+}
+
+fn showColor(color Color) void {
+    applyColor(color, true)
+    showPage("main")
+}
+
+fn pickBackground() void {
+    if !beginPick() return
+    PickFromScreen(fn(result Result<Color, PickProblem>) void {
+        endPick()
+        match result {
+            Ok(color): {
+                setContrastBack(color)
+                updateContrast()
+                scheduleSave()
+            }
+            Err(problem): reportPickProblem(problem)
+        }
+    })
+}
+
+fn reportPickProblem(problem PickProblem) void {
+    match problem {
+        Cancelled: {}
+        Unsupported(message): reportError(gio.Gettext("Can't Pick a Color"), message)
+        Failed(message): reportError(gio.Gettext("Can't Pick a Color"), message)
+    }
+}
+
+struct enterParts {
+    dialog sinty.ConfirmDialog
+    entry sinty.EntryRow
+    swatch Swatch
+    hint sit.Label
+}
+
+fn checkEntry(parts enterParts) void {
+    const written = parts.entry.Text()
+    const parsed = ParseColor(written)
+    const known = parsed.IsSome()
+    parts.dialog.SetPrimarySensitive(known)
+    parts.swatch.Area.SetVisible(known)
+    if gio.StrStrip(written) == "" {
+        parts.hint.SetLabel(gio.Gettext("For example #3584e4, rgb(53 132 228) or tomato"))
+        return
+    }
+    match parsed {
+        Some(color): {
+            parts.swatch.SetColor(color)
+            parts.hint.SetLabel(FormatColor(color, .Rgb, false))
+        }
+        None: parts.hint.SetLabel(gio.Gettext("Unrecognized color."))
+    }
+}
+
+fn useEntered(entry sinty.EntryRow) bool {
+    const color = ParseColor(entry.Text()) else { return false }
+    saveColor(color)
+    showColor(color)
+    true
+}
+
+fn enterColor() void {
+    const window = currentPicker() else { return }
+    const dialog = sinty.NewConfirmDialog(
+        window.Frame.Window,
+        gio.Gettext("Enter a Color"),
+        "",
+        gio.Gettext("A hex code, a CSS color such as rgb(), hsl(), lab() or oklch(), or a color name."),
+        gio.Gettext("Use Color"),
+        .Suggested
+    )
+    dialog.Dialog.Window.SetModal(true)
+    dialog.Dialog.Window.SetDefaultSize(420, 0)
+    const group = sinty.NewPreferencesGroup("")
+    const entry = sinty.NewEntryRow(gio.Gettext("Color"), "")
+    group.AddRow(entry.AsWidget())
+    dialog.CustomArea().Append(group.AsWidget())
+    const row = sit.NewBox(.Horizontal, 10)
+    row.SetHalign(.Center)
+    const swatch = NewSwatch(28, 28, 8.0)
+    const hint = sit.NewLabel("")
+    hint.AddCssClass("dim-label")
+    hint.SetWrap(true)
+    hint.SetMaxWidthChars(40)
+    row.Append(swatch.Area)
+    row.Append(hint)
+    dialog.CustomArea().Append(row)
+    const parts = enterParts { dialog = dialog entry = entry swatch = swatch hint = hint }
+    entry.OnChanged(fn() void capture(parts) { checkEntry(parts) })
+    entry.OnEntryActivated(fn() void capture(parts) {
+        if useEntered(parts.entry) { parts.dialog.CloseDialog() }
+    })
+    checkEntry(parts)
+    dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture(entry) {
+        if response == .Primary { discard useEntered(entry) }
+    })
+    dialog.Present()
+    discard entry.GrabFocus()
+}
+
+fn pasteColor() void {
+    const window = currentPicker() else { return }
+    window.Frame.Window.GetClipboard().ReadTextAsync(.None, fn(source sit.Clipboard, $result sit.ClipboardReadResult) void {
+        const written = source.ReadTextFinish($result) else { "" }
+        const color = ParseColor(written) else {
+            showToast(gio.Gettext("The clipboard does not hold a color"))
+            return
+        }
+        saveColor(color)
+        showColor(color)
+    })
+}
+
+fn copyText(value String) void {
+    const window = currentPicker() else { return }
+    window.Frame.Window.GetClipboard().SetText(value)
+    showToast(filled(gio.Gettext("Copied %s"), value))
+}
+
+fn copyFormat(kind Format) void {
+    if !onView("color") return
+    copyText(FormatColor(currentColor(), kind, upperHex()))
+}
+
+fn copyName() void { copyText(NameOf(currentColor())) }
+
+fn confirmClear() void {
+    const count = savedColors().Len()
+    if count == 0 return
+    const window = currentPicker() else { return }
+    const dialog = sinty.NewConfirmDialog(
+        window.Frame.Window,
+        gio.Gettext("Clear History?"),
+        "user-trash-symbolic",
+        gio.StrdupPrintf(gio.Gettext("Permanently deletes %d saved colors."), [gio.PrintfD(i64.From(count))]),
+        gio.Gettext("Clear"),
+        .Destructive
+    )
+    dialog.Dialog.Window.SetModal(true)
+    dialog.OnResponse(fn(response sinty.ConfirmResponse) void {
+        if response == .Primary { forgetColors() }
+    })
+    dialog.Present()
+}
+
+fn showToast(message String) void {
+    const window = currentPicker() else { return }
+    const toast = window.toast
+    toast.SetLabel(message)
+    toast.SetVisible(true)
+    const before = picker.With(fn(state pickerState) u32 { state.toastTimer })
+    if before != 0 { discard sit.RemoveSource(before) }
+    const timer = sit.AddTimeout(0, 2000, fn() bool capture(toast) {
+        picker.Edit(fn(&state pickerState) void { state.toastTimer = 0 })
+        if toast.IsAlive() { toast.SetVisible(false) }
+        false
+    })
+    picker.Edit(fn(&state pickerState) void capture(timer) { state.toastTimer = timer })
+}
+
+fn statePath() String { gio.BuildFilename3(gio.XdgUserConfigDir(), "singularity", "colorpicker.ini") }
+
+/// Reads the colors of the last window; false when none were kept.
+fn loadState() bool {
+    const file = keyfile.Open(statePath(), keyfile.NoFlags()) else { return false }
+    const color = file.String("State", "color") else { "" }
+    const back = file.String("State", "background") else { "" }
+    const harmony = file.String("State", "palette") else { "" }
+    const upper = file.Boolean("State", "uppercase-hex") else { false }
+    adoptColors(color, back)
+    picker.Edit(fn(&state pickerState) void capture(harmony, upper) {
+        if harmony != "" { state.harmony = HarmonyFromId(harmony) }
+        state.upper = upper
+    })
+    true
+}
+
+fn adoptColors(color String, back String) void {
+    match ColorFromHex(color) {
+        Some(found): { picker.Edit(fn(&state pickerState) void capture(found) { state.current = found }) }
+        None: {}
+    }
+    match ColorFromHex(back) {
+        Some(found): setContrastBack(found)
+        None: {}
+    }
+}
+
+fn adoptState(data sinty.Variant) bool {
+    adoptColors(data.LookupText("color", ""), data.LookupText("background", ""))
+    const harmony = data.LookupText("palette", "")
+    const upper = data.LookupBool("uppercase-hex", false)
+    picker.Edit(fn(&state pickerState) void capture(harmony, upper) {
+        if harmony != "" { state.harmony = HarmonyFromId(harmony) }
+        state.upper = upper
+    })
+    true
+}
+
+fn saveMigration() sinty.Variant {
+    var data = sinty.NewVariantBuilder("a{sv}")
+    const window = currentPicker() else { return data.End() }
+    data.AddEntry("page", sinty.VariantText(window.stack.GetVisibleChildName()))
+    data.AddEntry("view", sinty.VariantText(window.views.GetVisibleChildName()))
+    data.AddEntry("color", sinty.VariantText(currentColor().HexWithAlpha()))
+    data.AddEntry("background", sinty.VariantText(contrastBack().HexWithAlpha()))
+    data.AddEntry("palette", sinty.VariantText(HarmonyId(currentHarmony())))
+    data.AddEntry("uppercase-hex", sinty.VariantBool(upperHex()))
+    const value = window.editor.wheel.Value()
+    var wheel = sinty.NewVariantBuilder("(ddd)")
+    wheel.Add(sinty.VariantDouble(value.Hue))
+    wheel.Add(sinty.VariantDouble(value.Saturation))
+    wheel.Add(sinty.VariantDouble(value.Brightness))
+    data.AddEntry("wheel", wheel.End())
+    const path = imagePath()
+    if path != "" { data.AddEntry("image", sinty.VariantText(sinty.MigrationPortablePath(path))) }
+    data.End()
+}
+
+/// Puts back the wheel, the image and the page of a moved window; the image arrives later.
+fn restoreMigration(data sinty.Variant) void {
+    const window = currentPicker() else { return }
+    match data.Lookup("wheel") {
+        Some(wheel): {
+            if wheel.Is("(ddd)") {
+                window.editor.wheel.SetHsv(wheel.At(0).Double(), wheel.At(1).Double(), wheel.At(2).Double())
+                applyColor(currentColor(), false)
+            }
+        }
+        None: {}
+    }
+    const serial = nextLoad()
+    const viewName = data.LookupText("view", "")
+    const page = data.LookupText("page", "")
+    const saved = data.LookupText("image", "")
+    if saved == "" {
+        closeImage()
+        showNoImage()
+        showRestored(viewName, page)
+        return
+    }
+    const path = sinty.MigrationLocalPath(saved)
+    picker.Edit(fn(&state pickerState) void { state.restoring = true })
+    const shownView = text.Copy(viewName)
+    const shownPage = text.Copy(page)
+    LoadImageFile(path, restoredTitle(path), fn($result Result<LoadedImage, String>) void capture(serial, $shownView, $shownPage) {
+        match result {
+            Ok(image): {
+                if !staleLoad(serial) {
+                    setImage($image)
+                    rememberImage()
+                }
+            }
+            Err(message): {
+                discard message
+                showNoImage()
+            }
+        }
+        showRestored(shownView, shownPage)
+        endRestore()
+    })
+}
+
+fn showRestored(viewName String, page String) void {
+    const window = currentPicker() else { return }
+    if viewName != "" && window.views.GetChildByName(viewName).IsSome() { window.views.SetVisibleChildName(viewName) }
+    if page != "" && window.stack.GetChildByName(page).IsSome() { showPage(page) }
+}
+
+/// Posts a code once the image of a moved window is in place; false when nothing is awaited.
+fn waitForRestore(emitter sinty.Emitter, code u64) bool {
+    picker.Edit(fn(&state pickerState) bool capture(emitter, code) {
+        if !state.restoring return false
+        state.waiter = .Some(emitter)
+        state.waiterCode = code
+        true
+    })
+}
+
+fn endRestore() void {
+    const code = picker.With(fn(state pickerState) u64 { state.waiterCode })
+    const waiting = picker.Edit(fn(&state pickerState) Option<sinty.Emitter> {
+        state.restoring = false
+        replace state.waiter with .None
+    })
+    match waiting {
+        Some(emitter): emitter.Emit(code)
+        None: {}
+    }
+}
+
+fn scheduleSave() void {
+    const before = picker.With(fn(state pickerState) u32 { state.saveTimer })
+    if before != 0 { discard sit.RemoveSource(before) }
+    const timer = sit.AddTimeout(0, 800, fn() bool {
+        picker.Edit(fn(&state pickerState) void { state.saveTimer = 0 })
+        saveState()
+        false
+    })
+    picker.Edit(fn(&state pickerState) void capture(timer) { state.saveTimer = timer })
+}
+
+fn saveState() void {
+    const window = currentPicker() else { return }
+    if window.stack.GetVisibleChildName() != "main" return
+    const kept = keyfile.Open(statePath(), keyfile.NoFlags()) else { keyfile.New() }
+    var file = $kept
+    discard file.SetString("State", "color", currentColor().HexWithAlpha())
+    discard file.SetString("State", "background", contrastBack().HexWithAlpha())
+    discard file.SetString("State", "palette", HarmonyId(currentHarmony()))
+    discard file.SetBoolean("State", "uppercase-hex", upperHex())
+    discard gio.MkdirWithParents(gio.PathDirname(statePath()), 448)
+    match gio.FileSetContents(statePath(), bytes.FromText(file.Text())) {
+        Ok: {}
+        Err(error): gio.Warning("singularity-colorpicker", "colorpicker: " + error.Message)
+    }
+}

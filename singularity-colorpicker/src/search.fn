@@ -1,0 +1,96 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit.gio as gio
+import std.text
+import texts
+
+/// Reads a color typed in the desktop search: a hex code with its hash or a CSS function.
+fn parseQuery(terms texts.List) Option<Color> {
+    const query = gio.StrStrip(texts.Join(terms, " "))
+    if text.StartsWith(query, "#") return ColorFromHex(query)
+    if !text.Contains(query, "(") || !text.EndsWith(query, ")") return .None
+    ParseColor(query)
+}
+
+fn preferredFormat() Format { FormatFromId(preferences().GetString("copy-format")) }
+
+/// Three notations offered beside the preferred one.
+fn extraFormats(preferred Format) col.Vec<Format> {
+    var list = col.NewVec<Format>()
+    const offered = [Format.Hex, Format.Rgb, Format.Hsl, Format.Oklch]
+    var index usize = 0
+    while index < len(offered) {
+        if offered[index] != preferred && list.Len() < 3 { list.Push(offered[index]) }
+        index += 1
+    }
+    list
+}
+
+fn addColorMeta(&metas sinty.SearchMetas, id String) void {
+    const color = ColorFromHex(id) else { return }
+    var details = sinty.NewSearchMetaDetails()
+    details.PreviewColor = color.SavedHex()
+    var actions = sinty.NewSearchActions()
+    extraFormats(preferredFormat()).Each(fn(index i32, kind Format) void capture(&actions) {
+        discard index
+        const label = gio.StrdupPrintf(gio.Gettext("Copy %s"), [gio.PrintfS(FormatLabel(kind))])
+        actions.Add(FormatId(kind), label, "edit-copy-symbolic")
+    })
+    const meta = sinty.SearchMeta {
+        Id = text.Copy(id)
+        Name = FormatColor(color, .Hex, false)
+        Description = FormatColor(color, .Rgb, false) + " · " + FormatColor(color, .Hsl, false) + " · " + NameOf(color)
+        Icon = "dev.sinty.colorpicker"
+        Score = 0.0
+    }
+    metas.AddDetailed(meta, $details, &actions)
+}
+
+fn copyResult(call sinty.SearchCall, kind Format) void {
+    const color = ColorFromHex(call.Id) else {
+        sinty.ReplySearchDone(call)
+        return
+    }
+    saveColor(color)
+    sinty.ReplySearchCopy(call, FormatColor(color, kind, false), false, 0)
+}
+
+/// Answers one call of the desktop search.
+fn answerSearch(host sinty.AppHost, call sinty.SearchCall) void {
+    if call.Method == "GetInitialResultSet" || call.Method == "GetSubsearchResultSet" {
+        var ids = texts.NewList()
+        match parseQuery(call.Terms) {
+            Some(color): ids.Append(color.SavedHex())
+            None: {}
+        }
+        sinty.ReplySearchResults(call, ids)
+        return
+    }
+    if call.Method == "GetResultMetas" {
+        var metas = sinty.NewSearchMetas()
+        var index = 0
+        while index < call.Ids.Len() {
+            addColorMeta(&metas, call.Ids.At(index))
+            index += 1
+        }
+        sinty.ReplySearchMetas(call, &metas)
+        return
+    }
+    if call.Method == "ActivateResult" {
+        copyResult(call, preferredFormat())
+        return
+    }
+    if call.Method == "ActivateAction" {
+        copyResult(call, FormatFromId(call.Action))
+        return
+    }
+    const color = parseQuery(call.Terms)
+    showPicker(host)
+    match color {
+        Some(found): showColor(found)
+        None: {}
+    }
+    sinty.ReplySearchDone(call)
+}

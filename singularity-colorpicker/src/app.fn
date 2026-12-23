@@ -1,0 +1,425 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sit
+import sit.gio as gio
+import texts
+
+fn applicationId() String { "dev.sinty.colorpicker" }
+
+fn colorsCode() u64 { 1 }
+
+fn collabCode() u64 { 2 }
+
+fn settingsCode() u64 { 3 }
+
+fn pickScreenCode() u64 { 4 }
+
+@threadlocal
+var history History = NewHistory(historyPath())
+
+/// The colors picked or entered, newest first.
+fn savedColors() col.Vec<Color> {
+    history.With(fn(saved History) col.Vec<Color> {
+        var colors = col.NewVec<Color>()
+        saved.Items.Each(fn(index i32, color Color) void capture(&colors) {
+            discard index
+            colors.Push(color)
+        })
+        colors
+    })
+}
+
+/// Saves a color at the top of the history.
+fn saveColor(color Color) void {
+    history.Edit(fn(&saved History) void capture(color) { saved.Add(color) })
+    fillHistory()
+}
+
+fn forgetColor(color Color) void {
+    history.Edit(fn(&saved History) void capture(color) { saved.Remove(color) })
+    fillHistory()
+}
+
+fn forgetColors() void {
+    history.Edit(fn(&saved History) void { saved.Clear() })
+    fillHistory()
+}
+
+/// Reads the history again after another program changed it.
+fn reloadHistory() void {
+    if history.Edit(fn(&saved History) bool { saved.Reload() }) { fillHistory() }
+}
+
+/// The state of the application: the objects it exports and a pick asked for before the window shows.
+struct ColorPickerApp implements sinty.AppState<ColorPickerApp> {
+    host sinty.AppHost
+    pickPending bool
+    objects Option<ColorObjects>
+    monitor Option<gio.FileMonitor>
+
+    fn Startup(&self, host sinty.AppHost) void {
+        reloadHistory()
+        installIntents(host)
+        self.watchHistory()
+        self.exportObjects()
+        loadStyle()
+        const application = host.Application
+        application.SetMenubar(buildMenu())
+        discard application.AddAction("pick-screen", pickScreenCode())
+        discard application.AddAction("settings", settingsCode())
+        addShortcuts(application)
+    }
+
+    fn watchHistory(&self) void {
+        discard gio.MkdirWithParents(gio.PathDirname(historyPath()), 448)
+        self.monitor = gio.MonitorPath(historyPath(), false, fn(path String, other String, event gio.FileEvent) void {
+            discard path
+            discard other
+            match event {
+                ChangesDone: reloadHistory()
+                Created: reloadHistory()
+                Deleted: reloadHistory()
+                _: {}
+            }
+        })
+    }
+
+    fn exportObjects(&self) void {
+        const bus = self.host.Application.Bus() else { return }
+        match ExportColorObjects(bus, self.host.Emitter(), colorsCode(), collabCode()) {
+            Ok(objects): { self.objects = .Some($objects) }
+            Err(message): gio.Warning("singularity-colorpicker", "colorpicker: " + message)
+        }
+    }
+
+    fn CommandLine(&self, arguments texts.List, directory String) Option<sinty.StartupRequest> {
+        if arguments.Contains("--pick") { self.pickPending = true }
+        sinty.CommandLineRequest(arguments, directory)
+    }
+
+    fn HasSearch(self) bool { true }
+
+    fn Search(&self, call sinty.SearchCall) void { answerSearch(self.host, call) }
+
+    fn Message(&self, code u64, $item Option<sinty.EventItem>) void {
+        if code == colorsCode() || code == collabCode() {
+            const held = item else { return }
+            const call = sinty.CallOf($held)
+            if code == colorsCode() {
+                answerColors(call)
+                return
+            }
+            answerCollab(self.host, call)
+            return
+        }
+        if code == settingsCode() {
+            if !sinty.OpenAppSettings(applicationId()) {
+                gio.Warning("singularity-colorpicker", "Failed to open settings")
+            }
+            return
+        }
+        if code == pickScreenCode() {
+            discard self.showWindow()
+            pickColor()
+        }
+    }
+
+    fn showWindow(&self) sit.Window {
+        const window = showPicker(self.host)
+        if self.pickPending {
+            self.pickPending = false
+            pickColor()
+        }
+        window.Frame.Window
+    }
+
+    fn openFiles(&self, files texts.List) void {
+        discard self.showWindow()
+        if files.Len() == 0 return
+        loadImageFile(localPath(files.At(0)), "", false)
+    }
+
+    fn BuildPlan(&self, $request sinty.StartupRequest) sinty.StartupPlan<ColorPickerApp> {
+        if sinty.IsServiceRequest(request) return sinty.ServicePlan<ColorPickerApp>("colorpicker-1")
+        const opening = sinty.IsOpenRequest(request)
+        var plan = sinty.NewStartupPlan<ColorPickerApp>(.Structured)
+        plan.Version = "colorpicker-1"
+        var window = sinty.MainTask<ColorPickerApp>("window", .Shell, fn(&app ColorPickerApp, context sinty.StartupContext) Result<void, sinty.StartupError> {
+            context.SetWindow(.Some(app.showWindow()))
+            .Ok
+        })
+        window.Reaches(.ShellReady)
+        if !opening {
+            window.Reaches(.ContentReady)
+            window.Reaches(.Interactive)
+            plan.Add($window)
+            return plan
+        }
+        plan.Add($window)
+        const files = request.Files()
+        var open = sinty.MainTask<ColorPickerApp>("open-file", .Content, fn(&app ColorPickerApp, context sinty.StartupContext) Result<void, sinty.StartupError> capture($files) {
+            discard context
+            app.openFiles(files)
+            .Ok
+        })
+        open.DependsOn("window")
+        open.Reaches(.ContentReady)
+        open.Reaches(.Interactive)
+        plan.Add($open)
+        plan
+    }
+
+    fn HandleRequest(&self, $request sinty.StartupRequest) void {
+        if sinty.IsOpenRequest(request) {
+            self.openFiles(request.Files())
+            return
+        }
+        discard self.showWindow()
+    }
+
+    fn SaveModel(&self) sinty.Variant {
+        const settings = preferences()
+        var data = sinty.NewVariantBuilder("a{sv}")
+        for key in movedTexts() { data.AddEntry(key, sinty.VariantText(settings.GetString(key))) }
+        data.AddEntry("palette-size", sinty.VariantInt32(settings.GetInt("palette-size")))
+        data.AddEntry("contrast-large-text", sinty.VariantBool(settings.GetBoolean("contrast-large-text")))
+        data.End()
+    }
+
+    fn RestoreModel(&self, model sinty.Variant) Result<void, sinty.MigrationError> {
+        for key in movedTexts() { restoreText(key, model) }
+        restoreNumber("palette-size", model)
+        restoreFlag("contrast-large-text", model)
+        .Ok
+    }
+
+    fn WindowKind(&self, window sit.Window) String {
+        const shown = currentPicker() else { return "" }
+        if sameWindow(shown.Frame.Window, window) return "colorpicker"
+        ""
+    }
+
+    fn SaveWindow(&self, window sit.Window) sinty.Variant {
+        discard window
+        saveMigration()
+    }
+
+    fn MigrationFiles(&self) texts.List {
+        var files = texts.NewList()
+        const path = imagePath()
+        if path != "" { files.Append(sinty.MigrationPortablePath(path)) }
+        files
+    }
+
+    fn RebuildWindow(&self, kind String, data sinty.Variant) Option<sit.Window> {
+        if kind != "colorpicker" return .None
+        match currentPicker() {
+            Some(old): old.Frame.Destroy()
+            None: {}
+        }
+        const window = NewPickerWindow(self.host, .Some(data.Copy()))
+        restoreMigration(data)
+        .Some(window.Frame.Window)
+    }
+
+    fn WaitForWindow(&self, window sit.Window, code u64) bool {
+        discard window
+        waitForRestore(self.host.Emitter(), code)
+    }
+}
+
+fn NewColorPickerApp(host sinty.AppHost) ColorPickerApp {
+    ColorPickerApp { host = host pickPending = false objects = .None monitor = .None }
+}
+
+fn movedTexts() [3]String { ["vision", "contrast-level", "contrast-adjust"] }
+
+fn restoreText(key String, model sinty.Variant) void {
+    const value = model.Lookup(key) else { return }
+    if !value.Is("s") || value.Text() == preferences().GetString(key) return
+    discard preferences().SetString(key, value.Text())
+}
+
+fn restoreNumber(key String, model sinty.Variant) void {
+    const value = model.Lookup(key) else { return }
+    if !value.Is("i") || value.Int32() == preferences().GetInt(key) return
+    discard preferences().SetInt(key, value.Int32())
+}
+
+fn restoreFlag(key String, model sinty.Variant) void {
+    const value = model.Lookup(key) else { return }
+    if !value.Is("b") || value.Bool() == preferences().GetBoolean(key) return
+    discard preferences().SetBoolean(key, value.Bool())
+}
+
+fn localPath(file String) String {
+    const path = gio.FileUriPath(file) else { return file + "" }
+    path
+}
+
+fn sameWindow(left sit.Window, right sit.Window) bool {
+    left.Id().Slot == right.Id().Slot && left.Id().Generation == right.Id().Generation
+}
+
+/// Shows the Color Picker window, opening it when there is none.
+fn showPicker(host sinty.AppHost) PickerWindow {
+    const window = match currentPicker() {
+        Some(shown): shown
+        None: NewPickerWindow(host, .None)
+    }
+    window.Frame.Present()
+    window
+}
+
+fn loadStyle() void {
+    const display = sit.DisplayGetDefault() else { return }
+    const provider = sit.NewCssProvider()
+    provider.LoadFromString(pickerStyle())
+    sit.StyleContextAddProviderForDisplay(display, provider, sit.StyleProviderPriorityUser() + 1)
+}
+
+fn addShortcuts(application sinty.Application) void {
+    application.SetAccels("app.settings", ["<Control>comma"])
+    application.SetAccels("win.open-image", ["<Control>o"])
+    application.SetAccels("win.paste-image", ["<Control><Alt>v"])
+    application.SetAccels("win.close-image", ["<Control><Shift>w"])
+    application.SetAccels("win.export-palette", ["<Control>e"])
+    application.SetAccels("win.palette-to-history", ["<Control><Shift>d"])
+    application.SetAccels("win.apply-fix", ["<Control>j"])
+    application.SetAccels("win.copy-fix", ["<Control><Shift>j"])
+    application.SetAccels("win.show-color", ["<Control>1"])
+    application.SetAccels("win.show-image", ["<Control>2"])
+    const digits = ["0", "1", "2", "3", "4"]
+    var index usize = 0
+    for kind in AllVisions() {
+        application.SetAccels("win.vision::" + DeficiencyId(kind), ["<Control><Alt>" + digits[index]])
+        index += 1
+    }
+    application.SetAccels("app.quit", ["<Control>q"])
+    application.SetAccels("win.close", ["<Control>w"])
+    application.SetAccels("win.pick", ["<Control>p"])
+    application.SetAccels("win.enter", ["<Control>l"])
+    application.SetAccels("win.copy-hex", ["<Control><Shift>c"])
+    application.SetAccels("win.paste", ["<Control><Shift>v"])
+    application.SetAccels("win.remember", ["<Control>d"])
+    application.SetAccels("win.swap-contrast", ["<Control><Shift>x"])
+}
+
+fn line(label String, command String) sinty.MenuLine { sinty.NewMenuLine(gio.Gettext(label), command) }
+
+fn buildMenu() sit.Menu {
+    const menu = sit.NewMenu()
+    const file = sit.NewMenu()
+    file.AppendSection(.None, sinty.MenuOf([line("Pick a Color", "win.pick"), line("Enter a Color…", "win.enter")]))
+    file.AppendSection(.None, sinty.MenuOf([
+        line("Open an Image…", "win.open-image"),
+        line("Paste an Image", "win.paste-image"),
+        line("Close Image", "win.close-image")
+    ]))
+    file.AppendSection(.None, sinty.MenuOf([line("Export Palette…", "win.export-palette")]))
+    file.AppendSection(.None, sinty.MenuOf([line("Close Window", "win.close"), line("Quit", "app.quit")]))
+    menu.AppendSubmenu(.Some(gio.Gettext("File")), file)
+    const change = sit.NewMenu()
+    change.AppendSection(.None, sinty.MenuOf([line("Copy Hex", "win.copy-hex"), line("Paste Color", "win.paste")]))
+    change.AppendSection(.None, sinty.MenuOf([
+        line("Add to History", "win.remember"),
+        line("Save Palette to History", "win.palette-to-history"),
+        line("Clear History…", "win.clear-history")
+    ]))
+    change.AppendSection(.None, sinty.MenuOf([
+        line("Apply Contrast Fix", "win.apply-fix"),
+        line("Copy Suggested Color", "win.copy-fix")
+    ]))
+    change.AppendSection(.None, sinty.MenuOf([line("Settings", "app.settings")]))
+    menu.AppendSubmenu(.Some(gio.Gettext("Edit")), change)
+    const show = sit.NewMenu()
+    show.AppendSection(.None, sinty.MenuOf([line("Color", "win.show-color"), line("Image", "win.show-image")]))
+    show.AppendSection(.None, sinty.MenuOf([
+        line("Uppercase Hex", "win.uppercase-hex"),
+        line("Swap Contrast Colors", "win.swap-contrast")
+    ]))
+    const simulate = sit.NewMenu()
+    for kind in AllVisions() { simulate.Append(.Some(DeficiencyLabel(kind)), .Some("win.vision::" + DeficiencyId(kind))) }
+    show.AppendSubmenu(.Some(gio.Gettext("Simulate Color Vision")), simulate)
+    menu.AppendSubmenu(.Some(gio.Gettext("View")), show)
+    menu
+}
+
+fn pickerStyle() String {
+    ".colorpicker-swatch-hex {\n" +
+        "    font-size: 22px;\n" +
+        "    font-weight: 800;\n" +
+        "    font-feature-settings: \"tnum\";\n" +
+        "    color: white;\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-swatch-name {\n" +
+        "    font-size: 13px;\n" +
+        "    color: alpha(white, 0.8);\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-swatch-hex.colorpicker-on-light {\n" +
+        "    color: #1a1a1a;\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-swatch-name.colorpicker-on-light {\n" +
+        "    color: alpha(#1a1a1a, 0.75);\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-chip {\n" +
+        "    padding: 2px;\n" +
+        "    border-radius: 12px;\n" +
+        "    background: transparent;\n" +
+        "    box-shadow: none;\n" +
+        "    min-width: 0;\n" +
+        "    min-height: 0;\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-chip:hover,\n" +
+        ".colorpicker-chip:focus-visible {\n" +
+        "    box-shadow: 0 0 0 2px alpha(@accent_bg_color, 0.6);\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-mono {\n" +
+        "    font-family: monospace;\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-ratio {\n" +
+        "    font-size: 28px;\n" +
+        "    font-weight: 800;\n" +
+        "    font-feature-settings: \"tnum\";\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-verdict {\n" +
+        "    font-weight: 700;\n" +
+        "    padding: 2px 12px;\n" +
+        "    border-radius: 99px;\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-pass {\n" +
+        "    color: #1c7a3e;\n" +
+        "    background-color: alpha(#2ec27e, 0.18);\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-fail {\n" +
+        "    color: #b3261e;\n" +
+        "    background-color: alpha(#e01b24, 0.15);\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-wheel:focus-visible {\n" +
+        "    outline: none;\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-image {\n" +
+        "    border-radius: 12px;\n" +
+        "}\n" +
+        "\n" +
+        ".colorpicker-toast {\n" +
+        "    padding: 8px 16px;\n" +
+        "    border-radius: 18px;\n" +
+        "    background-color: alpha(black, 0.7);\n" +
+        "    color: white;\n" +
+        "}\n"
+}

@@ -1,0 +1,374 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.numeric as num
+import sit.gio as gio
+import std.bytes
+import std.text
+
+fn near(got f64, want f64, tolerance f64) bool { num.Abs(got - want) <= tolerance }
+
+fn hex(code String) Color {
+    const color = ColorFromHex(code) else { panic("not a hex color: " + code) }
+    color
+}
+
+fn sameRgb(a Color, b Color, tolerance f64) bool {
+    near(a.R, b.R, tolerance) && near(a.G, b.G, tolerance) && near(a.B, b.B, tolerance) && near(a.A, b.A, tolerance)
+}
+
+fn close(got Triple, x f64, y f64, z f64, tolerance f64) bool {
+    near(got.X, x, tolerance) && near(got.Y, y, tolerance) && near(got.Z, z, tolerance)
+}
+
+fn colorGrid() col.Vec<Color> {
+    var all = col.NewVec<Color>()
+    var step = 0
+    while step < 4096 {
+        all.Push(Rgb8(step / 256 * 17, step / 16 % 16 * 17, step % 16 * 17, 1.0))
+        step += 1
+    }
+    all.Push(Rgb8(1, 2, 3, 1.0))
+    all.Push(Rgb8(254, 253, 1, 1.0))
+    all
+}
+
+/// Counts the grid colors a conversion there and back changes by more than the tolerance.
+fn lostColors(tolerance f64, $back fn(Color) Color) i32 {
+    var lost = 0
+    colorGrid().Each(fn(index i32, color Color) void capture(tolerance, $back, &lost) {
+        discard index
+        if !sameRgb(back(color), color, tolerance) { lost += 1 }
+    })
+    lost
+}
+
+fn parsedHex(written String) String {
+    const color = ParseColor(written) else { return "none" }
+    color.Hex()
+}
+
+test "/color/hex" {
+    expect(text.Equal(hex("#abc").Hex(), "#aabbcc"))
+    expect(text.Equal(hex("abc").Hex(), "#aabbcc"))
+    expect(text.Equal(hex("#FF8000").Hex(), "#ff8000"))
+    expect(text.Equal(hex("#ff8000").ToHex(false, true), "#FF8000"))
+    const translucent = hex("#11223380")
+    expect(near(translucent.A, 128.0 / 255.0, 0.000000001))
+    expect(text.Equal(translucent.Hex(), "#11223380"))
+    expect(text.Equal(hex("#1234").Hex(), "#11223344"))
+    expect(text.Equal(hex("#000000").ToHex(true, false), "#000000ff"))
+    expect(ColorFromHex("#12345").IsNone())
+    expect(ColorFromHex("#ggg").IsNone())
+    expect(ColorFromHex("").IsNone())
+    expect(ColorFromHex("#").IsNone())
+    expect(ColorFromHex("#1234567890").IsNone())
+    var wrong = 0
+    colorGrid().Each(fn(index i32, color Color) void capture(&wrong) {
+        discard index
+        if hex(color.Hex()).Hex() != color.Hex() { wrong += 1 }
+    })
+    expect(wrong == 0)
+}
+
+test "/color/linear" {
+    expect(near(ToLinear(0.0), 0.0, 0.000000000001))
+    expect(near(ToLinear(1.0), 1.0, 0.000000000001))
+    expect(near(ToLinear(0.5), 0.214041, 0.000001))
+    expect(near(ToLinear(0.04), 0.04 / 12.92, 0.000000000001))
+    var value = 0.0
+    while value <= 1.0 {
+        expect(near(FromLinear(ToLinear(value)), value, 0.000000001))
+        value += 0.01
+    }
+}
+
+test "/color/hsl" {
+    expect(close(hex("#3366cc").ToHsl(), 220.0, 0.6, 0.5, 0.000000001))
+    expect(close(hex("#808080").ToHsl(), 0.0, 0.0, 128.0 / 255.0, 0.000000001))
+    expect(text.Equal(ColorFromHsl(120.0, 1.0, 0.25, 1.0).Hex(), "#008000"))
+    expect(text.Equal(ColorFromHsl(-120.0, 1.0, 0.5, 1.0).Hex(), "#0000ff"))
+    expect(text.Equal(ColorFromHsl(480.0, 1.0, 0.5, 1.0).Hex(), "#00ff00"))
+    expect(lostColors(0.000000001, fn(color Color) Color {
+        const hsl = color.ToHsl()
+        ColorFromHsl(hsl.X, hsl.Y, hsl.Z, 1.0)
+    }) == 0)
+}
+
+test "/color/hsv" {
+    expect(close(hex("#3366cc").ToHsv(), 220.0, 0.75, 0.8, 0.000000001))
+    expect(close(hex("#ffff00").ToHsv(), 60.0, 1.0, 1.0, 0.000000001))
+    expect(text.Equal(ColorFromHsv(300.0, 1.0, 1.0, 1.0).Hex(), "#ff00ff"))
+    expect(lostColors(0.000000001, fn(color Color) Color {
+        const hsv = color.ToHsv()
+        ColorFromHsv(hsv.X, hsv.Y, hsv.Z, 1.0)
+    }) == 0)
+}
+
+test "/color/cmyk" {
+    const blue = hex("#3366cc").ToCmyk()
+    expect(near(blue.C, 0.75, 0.000000001))
+    expect(near(blue.M, 0.5, 0.000000001))
+    expect(near(blue.Y, 0.0, 0.000000001))
+    expect(near(blue.K, 0.2, 0.000000001))
+    const black = hex("#000000").ToCmyk()
+    expect(near(black.K, 1.0, 0.000000001))
+    expect(near(black.C + black.M + black.Y, 0.0, 0.000000001))
+    expect(text.Equal(ColorFromCmyk(0.0, 1.0, 1.0, 0.0, 1.0).Hex(), "#ff0000"))
+    expect(lostColors(0.000000001, fn(color Color) Color {
+        const ink = color.ToCmyk()
+        ColorFromCmyk(ink.C, ink.M, ink.Y, ink.K, 1.0)
+    }) == 0)
+}
+
+test "/color/xyz" {
+    expect(close(hex("#ffffff").ToXyz(), 0.95047, 1.0, 1.08883, 0.0001))
+    expect(close(hex("#ff0000").ToXyz(), 0.412456, 0.212673, 0.019334, 0.00001))
+    expect(lostColors(0.00002, fn(color Color) Color {
+        const xyz = color.ToXyz()
+        ColorFromXyz(xyz.X, xyz.Y, xyz.Z, 1.0)
+    }) == 0)
+}
+
+test "/color/lab" {
+    expect(close(hex("#ff0000").ToLab(), 53.2408, 80.0925, 67.2032, 0.01))
+    expect(close(hex("#ffffff").ToLab(), 100.0, 0.0, 0.0, 0.01))
+    expect(near(hex("#000000").ToLab().X, 0.0, 0.000000001))
+    expect(near(hex("#808080").ToLab().X, 53.59, 0.02))
+    expect(close(hex("#0000ff").ToLab(), 32.30, 79.19, -107.86, 0.02))
+    expect(lostColors(0.00002, fn(color Color) Color {
+        const lab = color.ToLab()
+        ColorFromLab(lab.X, lab.Y, lab.Z, 1.0)
+    }) == 0)
+}
+
+test "/color/lch" {
+    expect(close(hex("#ff0000").ToLch(), 53.2408, 104.5518, 39.999, 0.01))
+    expect(near(hex("#808080").ToLch().Y, 0.0, 0.01))
+    expect(lostColors(0.00002, fn(color Color) Color {
+        const lch = color.ToLch()
+        ColorFromLch(lch.X, lch.Y, lch.Z, 1.0)
+    }) == 0)
+}
+
+test "/color/oklab" {
+    expect(close(hex("#ffffff").ToOklab(), 1.0, 0.0, 0.0, 0.0001))
+    expect(close(hex("#0000ff").ToOklab(), 0.4520, -0.0325, -0.3115, 0.001))
+    expect(lostColors(0.00002, fn(color Color) Color {
+        const lab = color.ToOklab()
+        ColorFromOklab(lab.X, lab.Y, lab.Z, 1.0)
+    }) == 0)
+}
+
+test "/color/oklch" {
+    const red = hex("#ff0000").ToOklch()
+    expect(near(red.X, 0.62796, 0.0001))
+    expect(near(red.Y, 0.25768, 0.0001))
+    expect(near(red.Z, 29.23, 0.01))
+    const green = hex("#00ff00").ToOklch()
+    expect(near(green.X, 0.86644, 0.0001))
+    expect(near(green.Y, 0.29483, 0.0001))
+    expect(near(green.Z, 142.50, 0.01))
+    const gray = hex("#777777").ToOklch()
+    expect(near(gray.Y, 0.0, 0.0001))
+    expect(near(gray.Z, 0.0, 0.000000001))
+    expect(lostColors(0.00002, fn(color Color) Color {
+        const lch = color.ToOklch()
+        ColorFromOklch(lch.X, lch.Y, lch.Z, 1.0)
+    }) == 0)
+}
+
+test "/color/format" {
+    const red = hex("#ff0000")
+    expect(text.Equal(FormatColor(red, .Hex, false), "#ff0000"))
+    expect(text.Equal(FormatColor(red, .Hex, true), "#FF0000"))
+    expect(text.Equal(FormatColor(red, .Rgb, false), "rgb(255, 0, 0)"))
+    expect(text.Equal(FormatColor(red, .Hsl, false), "hsl(0, 100%, 50%)"))
+    expect(text.Equal(FormatColor(red, .Hsv, false), "hsv(0, 100%, 100%)"))
+    expect(text.Equal(FormatColor(red, .Cmyk, false), "cmyk(0%, 100%, 100%, 0%)"))
+    expect(text.Equal(FormatColor(red, .Lab, false), "lab(53.24% 80.09 67.2)"))
+    expect(text.Equal(FormatColor(red, .Lch, false), "lch(53.24% 104.55 40)"))
+    expect(text.Equal(FormatColor(red, .Oklch, false), "oklch(62.8% 0.2577 29.23)"))
+    const half = NewColor(1.0, 0.0, 0.0, 0.5)
+    expect(text.Equal(FormatColor(half, .Rgb, false), "rgba(255, 0, 0, 0.5)"))
+    expect(text.Equal(FormatColor(half, .Oklch, false), "oklch(62.8% 0.2577 29.23 / 0.5)"))
+    expect(text.Equal(Number(-0.0001, 2), "0"))
+    expect(text.Equal(Number(1.5, 0), "2"))
+    expect(text.Equal(Number(0.125, 3), "0.125"))
+    expect(text.Equal(Number(0.5, 2), "0.5"))
+    for kind in AllFormats() {
+        expect(lostColors(1.0 / 255.0, fn(color Color) Color capture(kind) {
+            const back = ParseColor(FormatColor(color, kind, false)) else { return NewColor(0.0, 0.0, 0.0, 0.0) }
+            back
+        }) == 0)
+    }
+}
+
+test "/color/parse" {
+    expect(text.Equal(parsedHex("rgb(255 0 0 / 50%)"), "#ff000080"))
+    expect(text.Equal(parsedHex("rgba(0, 128, 255, 1)"), "#0080ff"))
+    expect(text.Equal(parsedHex("rgb(100%, 0%, 50%)"), "#ff0080"))
+    expect(text.Equal(parsedHex("hsl(120deg 100% 25%)"), "#008000"))
+    expect(text.Equal(parsedHex("HSV(60, 100%, 100%)"), "#ffff00"))
+    expect(text.Equal(parsedHex("cmyk(0, 1, 1, 0)"), "#ff0000"))
+    expect(text.Equal(parsedHex("cmyk(75%, 50%, 0%, 20%)"), "#3366cc"))
+    expect(text.Equal(parsedHex("lab(53.24 80.09 67.2)"), "#ff0000"))
+    expect(text.Equal(parsedHex("oklab(0.62796 0.22486 0.12585)"), "#ff0000"))
+    expect(text.Equal(parsedHex("oklch(0.628 0.2577 29.23)"), "#ff0000"))
+    expect(text.Equal(parsedHex("  RebeccaPurple "), "#663399"))
+    expect(text.Equal(parsedHex("#0f0"), "#00ff00"))
+    for written in ["", "banana", "rgb(1, 2)", "rgb(a, b, c)", "foo(1, 2, 3)", "rgb(1, 2, 3"] {
+        expect(ParseColor(written).IsNone())
+    }
+}
+
+fn namedAs(color Color, name String) bool { text.Equal(NearestName(color).Name, name) }
+
+test "/color/named" {
+    expect(NamedCount() == 148)
+    const tomato = LookupColor("tomato") else { panic("tomato is missing") }
+    expect(text.Equal(tomato.Hex(), "#ff6347"))
+    expect(LookupColor("nope").IsNone())
+    expect(namedAs(hex("#663399"), "rebeccapurple"))
+    expect(near(NearestName(hex("#663399")).Distance, 0.0, 0.000000001))
+    const almost = NearestName(hex("#ff0001"))
+    expect(text.Equal(almost.Name, "red"))
+    expect(almost.Distance > 0.0 && almost.Distance < 0.5)
+    expect(namedAs(hex("#fe6448"), "tomato"))
+    expect(namedAs(hex("#010101"), "black"))
+    expect(namedAs(hex("#00ffff"), "aqua"))
+    expect(namedAs(NewColor(1.0, 1.0, 1.0, 0.1), "white"))
+    expect(namedAs(hex("#171717"), "black"))
+    expect(namedAs(hex("#ff0000"), "red"))
+    expect(near(NearestName(hex("#ff0000")).Distance, 0.0, 0.000000001))
+    expect(namedAs(hex("#808080"), "gray") || namedAs(hex("#808080"), "grey"))
+    expect(near(NearestName(hex("#808080")).Distance, 0.0, 0.000000001))
+    expect(namedAs(hex("#1c1c1c"), "black"))
+    expect(namedAs(hex("#1a1a6e"), "midnightblue"))
+}
+
+fn lab(l f64, a f64, b f64) Color { ColorFromLab(l, a, b, 1.0) }
+
+test "/color/delta-e" {
+    expect(near(lab(50.0, 0.0, 0.0).DeltaE(lab(50.0, -1.0, 2.0)), 2.3669, 0.001))
+    expect(near(lab(50.0, 2.5, 0.0).DeltaE(lab(73.0, 25.0, -18.0)), 27.1492, 0.001))
+    expect(near(lab(60.2574, -34.0099, 36.2677).DeltaE(lab(60.4626, -34.1751, 39.4387)), 1.2644, 0.001))
+    const color = hex("#336699")
+    expect(near(color.DeltaE(color), 0.0, 0.000000001))
+}
+
+test "/color/contrast" {
+    const black = hex("#000000")
+    const white = hex("#ffffff")
+    expect(near(ContrastRatio(black, white), 21.0, 0.000000001))
+    expect(near(ContrastRatio(white, black), 21.0, 0.000000001))
+    expect(near(ContrastRatio(white, white), 1.0, 0.000000001))
+    expect(near(ContrastRatio(hex("#777777"), white), 4.48, 0.01))
+    expect(near(ContrastRatio(hex("#767676"), white), 4.54, 0.01))
+    expect(ContrastRatio(hex("#767676"), white) >= ContrastAA())
+    expect(ContrastRatio(hex("#777777"), white) < ContrastAA())
+    expect(ContrastRatio(hex("#777777"), white) >= ContrastAALarge())
+    expect(near(ContrastRatio(hex("#0000ff"), white), 8.59, 0.01))
+    expect(near(hex("#ff0000").Luminance(), 0.2126, 0.000000001))
+    expect(near(hex("#808080").Luminance(), 0.21586, 0.0001))
+    expect(near(ContrastRatio(NewColor(0.0, 0.0, 0.0, 0.5), white), ContrastRatio(hex("#808080"), white), 0.05))
+    expect(text.Equal(FormatRatio(21.0), "21:1"))
+    expect(text.Equal(FormatRatio(4.478), "4.47:1"))
+}
+
+fn hexAt(colors col.Vec<Color>, index i32) String { colorAt(colors, index).Hex() }
+
+test "/color/palette" {
+    const red = hex("#ff0000")
+    const shades = GeneratePalette(red, .Shades, 6)
+    expect(shades.Len() == 6)
+    expect(colorAt(shades, 0).Equals(red))
+    const tints = GeneratePalette(red, .Tints, 6)
+    expect(tints.Len() == 6)
+    var index = 1
+    while index < 6 {
+        expect(colorAt(shades, index).Luminance() < colorAt(shades, index - 1).Luminance())
+        expect(colorAt(tints, index).Luminance() > colorAt(tints, index - 1).Luminance())
+        index += 1
+    }
+    const pair = GeneratePalette(red, .Complementary, 6)
+    expect(pair.Len() == 2 && hexAt(pair, 1) == "#00ffff")
+    const three = GeneratePalette(red, .Triadic, 6)
+    expect(three.Len() == 3 && hexAt(three, 1) == "#00ff00" && hexAt(three, 2) == "#0000ff")
+    const around = GeneratePalette(red, .Analogous, 6)
+    expect(around.Len() == 3 && hexAt(around, 0) == "#ff0080" && hexAt(around, 2) == "#ff8000")
+    expect(colorAt(around, 1).Equals(red))
+    expect(text.Equal(hexAt(GeneratePalette(hex("#808080"), .Complementary, 6), 1), "#808080"))
+    expect(HarmonyFromId("triadic") == Harmony.Triadic)
+    expect(HarmonyFromId("bogus") == Harmony.Shades)
+}
+
+fn putFile(path String, content String) bool {
+    gio.FileSetContents(path, bytes.FromText(content)) else error {
+        discard error
+        return false
+    }
+    true
+}
+
+test "/color/history" {
+    const directory = gio.BuildFilename(gio.GetTmpDir(), "colorpicker-" + gio.UuidStringRandom())
+    const path = gio.BuildFilename3(directory, "sub", "history.json")
+    var saved = NewHistory(path)
+    expect(saved.Items.Len() == 0)
+    saved.Add(hex("#ff0000"))
+    saved.Add(hex("#00ff00"))
+    saved.Add(NewColor(0.0, 0.0, 1.0, 0.5))
+    saved.Add(hex("#ff0000"))
+    var again = NewHistory(path)
+    expect(again.Items.Len() == 3)
+    expect(text.Equal(hexAt(again.Items, 0), "#ff0000"))
+    expect(text.Equal(hexAt(again.Items, 1), "#0000ff80"))
+    expect(text.Equal(hexAt(again.Items, 2), "#00ff00"))
+    var shade = 0
+    while shade < 60 {
+        again.Add(Rgb8(shade, shade, shade, 1.0))
+        shade += 1
+    }
+    expect(again.Items.Len() == historyLimit())
+    expect(NewHistory(path).Items.Len() == historyLimit())
+    expect(text.Equal(hexAt(again.Items, 0), "#3b3b3b"))
+    again.Remove(Rgb8(59, 59, 59, 1.0))
+    expect(text.Equal(hexAt(NewHistory(path).Items, 0), "#3a3a3a"))
+    expect(saved.Reload())
+    expect(!saved.Reload())
+    again.Clear()
+    expect(NewHistory(path).Items.Len() == 0)
+    expect(putFile(path, "{ not json"))
+    const broken = NewHistory(path)
+    expect(broken.Items.Len() == 0 && broken.LoadError.IsSome())
+    expect(putFile(path, "[\"#123456\", 5, \"zz\", \"#abcdef\"]"))
+    const mixed = NewHistory(path)
+    expect(mixed.Items.Len() == 2 && hexAt(mixed.Items, 1) == "#abcdef")
+    discard gio.Unlink(path)
+    discard gio.Rmdir(gio.PathDirname(path))
+    discard gio.Rmdir(directory)
+}
+
+fn picked(outcome sinty.ColorPickOutcome) String {
+    const pick = sinty.ColorPick { Outcome = outcome Color = sinty.Rgba(0.5, 0.25, 1.0, 1.0) Detail = "x" }
+    match pickResult(pick) {
+        Ok(color): if sameRgb(color, NewColor(0.5, 0.25, 1.0, 1.0), 0.000000000001) { "color" } else { "other" }
+        Err(problem): match problem {
+            Cancelled: "cancelled"
+            Unsupported(message): if message != "" { "unsupported" } else { "" }
+            Failed(message): if message != "" { "failed" } else { "" }
+        }
+    }
+}
+
+test "/color/portal" {
+    expect(text.Equal(picked(.Picked), "color"))
+    expect(text.Equal(picked(.Cancelled), "cancelled"))
+    expect(text.Equal(picked(.Refused), "unsupported"))
+    expect(text.Equal(picked(.Missing), "failed"))
+    expect(text.Equal(picked(.Invalid), "failed"))
+    expect(text.Equal(picked(.Unsupported), "unsupported"))
+    expect(text.Equal(picked(.Failed), "failed"))
+}

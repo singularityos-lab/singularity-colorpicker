@@ -1,0 +1,30 @@
+package main
+
+import sinty
+import sit.gio as gio
+import std.text
+
+/// Why no color was picked from the screen.
+enum PickProblem {
+    Unsupported(String)
+    Cancelled
+    Failed(String)
+}
+
+/// Turns the answer of the desktop portal into a color or a reason to show.
+fn pickResult(pick sinty.ColorPick) Result<Color, PickProblem> {
+    match pick.Outcome {
+        Picked: .Ok(NewColor(pick.Color.Red, pick.Color.Green, pick.Color.Blue, 1.0))
+        Cancelled: .Err(.Cancelled)
+        Refused: .Err(.Unsupported(gio.Gettext("The desktop portal failed to pick a color.")))
+        Unsupported: .Err(.Unsupported(gio.Gettext("The desktop portal on this system does not support picking colors.")))
+        Missing: .Err(.Failed(gio.Gettext("The desktop portal did not return a color.")))
+        Invalid: .Err(.Failed(gio.Gettext("The desktop portal returned an invalid color.")))
+        Failed: .Err(.Failed(text.Copy(pick.Detail)))
+    }
+}
+
+/// Asks the desktop portal for the color of a point of the screen.
+fn PickFromScreen($done fn(Result<Color, PickProblem>) void) void {
+    sinty.NewPortalRequest().PickColorOutcome(fn(pick sinty.ColorPick) void capture($done) { done(pickResult(pick)) })
+}

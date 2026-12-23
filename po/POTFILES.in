@@ -1,8 +1,8 @@
-src/app.vala
-src/window.vala
-src/wheel.vala
-src/portal.vala
-src/image.vala
-src/vision.vala
-src/export.vala
-src/search.vala
+legacy/src/app.vala
+legacy/src/window.vala
+legacy/src/wheel.vala
+legacy/src/portal.vala
+legacy/src/image.vala
+legacy/src/vision.vala
+legacy/src/export.vala
+legacy/src/search.vala

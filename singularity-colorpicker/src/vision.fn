@@ -1,0 +1,122 @@
+package main
+
+import sinty.numeric as num
+import sit.gio as gio
+
+enum Deficiency {
+    None
+    Protanopia
+    Deuteranopia
+    Tritanopia
+    Achromatopsia
+}
+
+fn DeficiencyId(kind Deficiency) String {
+    match kind {
+        None: "none"
+        Protanopia: "protanopia"
+        Deuteranopia: "deuteranopia"
+        Tritanopia: "tritanopia"
+        Achromatopsia: "achromatopsia"
+    }
+}
+
+fn DeficiencyLabel(kind Deficiency) String {
+    match kind {
+        None: gio.Gettext("Typical Vision")
+        Protanopia: gio.Gettext("Protanopia")
+        Deuteranopia: gio.Gettext("Deuteranopia")
+        Tritanopia: gio.Gettext("Tritanopia")
+        Achromatopsia: gio.Gettext("Achromatopsia")
+    }
+}
+
+fn DeficiencyDescription(kind Deficiency) String {
+    match kind {
+        None: gio.Gettext("Colors as most people see them")
+        Protanopia: gio.Gettext("No red cones: reds look dark and close to greens")
+        Deuteranopia: gio.Gettext("No green cones: reds and greens are hard to tell apart")
+        Tritanopia: gio.Gettext("No blue cones: blues and greens, yellows and pinks merge")
+        Achromatopsia: gio.Gettext("No color at all: only lightness is seen")
+    }
+}
+
+fn AllVisions() [5]Deficiency {
+    [
+        Deficiency.None,
+        Deficiency.Protanopia,
+        Deficiency.Deuteranopia,
+        Deficiency.Tritanopia,
+        Deficiency.Achromatopsia
+    ]
+}
+
+fn Deficiencies() [4]Deficiency {
+    [Deficiency.Protanopia, Deficiency.Deuteranopia, Deficiency.Tritanopia, Deficiency.Achromatopsia]
+}
+
+fn DeficiencyFromId(id String) Deficiency {
+    for kind in AllVisions() {
+        if DeficiencyId(kind) == id return kind
+    }
+    .None
+}
+
+/// Returns the nine factors, row by row, that turn linear RGB into what a person sees.
+fn VisionMatrix(kind Deficiency) [9]f64 {
+    match kind {
+        None: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        Protanopia: [0.152286, 1.052583, -0.204868, 0.114503, 0.786281, 0.099216, -0.003882, -0.048116, 1.051998]
+        Deuteranopia: [0.367322, 0.860646, -0.227968, 0.280085, 0.672501, 0.047413, -0.011820, 0.042940, 0.968881]
+        Tritanopia: [1.255528, -0.076749, -0.178779, -0.078411, 0.930809, 0.147602, 0.004733, 0.691367, 0.303900]
+        Achromatopsia: [0.2126, 0.7152, 0.0722, 0.2126, 0.7152, 0.0722, 0.2126, 0.7152, 0.0722]
+    }
+}
+
+fn seenAs(m [9]f64, r f64, g f64, b f64) Triple {
+    Triple {
+        X = num.Clamp(m[0] * r + m[1] * g + m[2] * b, 0.0, 1.0)
+        Y = num.Clamp(m[3] * r + m[4] * g + m[5] * b, 0.0, 1.0)
+        Z = num.Clamp(m[6] * r + m[7] * g + m[8] * b, 0.0, 1.0)
+    }
+}
+
+fn Simulate(color Color, kind Deficiency) Color {
+    if kind == .None return color
+    const seen = seenAs(VisionMatrix(kind), ToLinear(color.R), ToLinear(color.G), ToLinear(color.B))
+    NewColor(FromLinear(seen.X), FromLinear(seen.Y), FromLinear(seen.Z), color.A)
+}
+
+fn outSteps() i32 { 16384 }
+
+/// Changes RGBA pixels into what a person with a deficiency sees, keeping the opacity.
+fn SimulatePixels(&data num.Octets, width i32, height i32, stride i32, kind Deficiency) void {
+    if kind == .None return
+    const m = VisionMatrix(kind)
+    var linear = num.NewNumbers()
+    var index = 0
+    while index < 256 {
+        linear.Push(ToLinear(num.Real(index) / 255.0))
+        index += 1
+    }
+    var encoded = num.NewOctets(0)
+    index = 0
+    while index <= outSteps() {
+        encoded.Push(num.RoundInt(FromLinear(num.Real(index) / num.Real(outSteps())) * 255.0))
+        index += 1
+    }
+    const top = num.Real(outSteps())
+    var y = 0
+    while y < height {
+        var at = y * stride
+        const end = at + width * 4
+        while at < end {
+            const seen = seenAs(m, linear.At(data.At(at)), linear.At(data.At(at + 1)), linear.At(data.At(at + 2)))
+            data.Set(at, encoded.At(num.RoundInt(seen.X * top)))
+            data.Set(at + 1, encoded.At(num.RoundInt(seen.Y * top)))
+            data.Set(at + 2, encoded.At(num.RoundInt(seen.Z * top)))
+            at += 4
+        }
+        y += 1
+    }
+}

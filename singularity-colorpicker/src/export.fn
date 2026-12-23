@@ -1,0 +1,501 @@
+package main
+
+import sinty.collections as col
+import sinty.json
+import sinty.numeric as num
+import sit.gio as gio
+import std.json as tree
+import std.text
+import texts
+
+enum PaletteFormat {
+    Gpl
+    Ase
+    Css
+    Json
+}
+
+fn PaletteFormatId(kind PaletteFormat) String {
+    match kind {
+        Gpl: "gpl"
+        Ase: "ase"
+        Css: "css"
+        Json: "json"
+    }
+}
+
+fn PaletteFormatLabel(kind PaletteFormat) String {
+    match kind {
+        Gpl: gio.Gettext("GIMP Palette")
+        Ase: gio.Gettext("Adobe Swatch Exchange")
+        Css: gio.Gettext("CSS Custom Properties")
+        Json: gio.Gettext("JSON")
+    }
+}
+
+fn PaletteFormatMimeType(kind PaletteFormat) String {
+    match kind {
+        Gpl: "application/x-gimp-palette"
+        Ase: "application/x-adobe-ase"
+        Css: "text/css"
+        Json: "application/json"
+    }
+}
+
+fn AllPaletteFormats() [4]PaletteFormat {
+    [PaletteFormat.Gpl, PaletteFormat.Ase, PaletteFormat.Css, PaletteFormat.Json]
+}
+
+fn PaletteFormatFromId(id String) PaletteFormat {
+    for kind in AllPaletteFormats() {
+        if PaletteFormatId(kind) == id return kind
+    }
+    .Gpl
+}
+
+fn PaletteFormatFromPath(path String) Option<PaletteFormat> {
+    const lower = gio.Utf8Strdown(path)
+    for kind in AllPaletteFormats() {
+        if text.EndsWith(lower, "." + PaletteFormatId(kind)) return .Some(kind)
+    }
+    .None
+}
+
+/// A named list of colors, each with its label.
+struct PaletteDocument {
+    Name String
+    Colors col.Vec<Color>
+    Names texts.List
+
+    /// Adds an opaque color; an empty label becomes its hex code.
+    fn Add(&self, color Color, label String) void {
+        const solid = NewColor(color.R, color.G, color.B, 1.0)
+        self.Colors.Push(solid)
+        self.Names.Append(if label == "" { color.Hex() } else { text.Copy(label) })
+    }
+}
+
+fn NewPaletteDocument(name String) PaletteDocument {
+    PaletteDocument { Name = text.Copy(name) Colors = col.NewVec<Color>() Names = texts.NewList() }
+}
+
+/// Turns a name into lowercase words joined by dashes, fit for a file or a CSS property.
+fn Slug(value String) String {
+    const lower = gio.Utf8Strdown(value)
+    var out = ""
+    var dash = false
+    var at u64 = 0
+    while at < text.ByteLen(lower) {
+        const code = texts.ByteAt(lower, at)
+        at += 1
+        if (code >= 97 && code <= 122) || (code >= 48 && code <= 57) {
+            if dash && out != "" { out = out + "-" }
+            out = out + texts.FromCode(code)
+            dash = false
+        } else {
+            dash = true
+        }
+    }
+    if out == "" return "palette"
+    if isDigitCode(texts.ByteAt(out, 0)) return "palette-" + out
+    out
+}
+
+fn isDigitCode(code u64) bool { code >= 48 && code <= 57 }
+
+fn WritePalette(doc PaletteDocument, kind PaletteFormat) num.Octets {
+    match kind {
+        Ase: WriteAse(doc)
+        Css: textOctets(WriteCss(doc))
+        Json: textOctets(WriteJson(doc))
+        Gpl: textOctets(WriteGpl(doc))
+    }
+}
+
+fn textOctets(value String) num.Octets {
+    var data = num.NewOctets(0)
+    data.AppendText(value)
+    data
+}
+
+fn ReadPalette(data num.Octets, kind PaletteFormat) Result<PaletteDocument, String> {
+    if kind == .Ase return ReadAse(data)
+    const raw = data.ToBytes() else { return .Err(gio.Gettext("The file is not valid text.")) }
+    const written = raw.Text() else { return .Err(gio.Gettext("The file is not valid text.")) }
+    if kind == .Css return ReadCss(written)
+    if kind == .Json return ReadJson(written)
+    ReadGpl(written)
+}
+
+fn cleanName(name String) String {
+    texts.TrimSpace(texts.Replace(texts.Replace(texts.Replace(name, "\n", " "), "\r", " "), "\t", " "))
+}
+
+fn WriteGpl(doc PaletteDocument) String {
+    var out = "GIMP Palette\nName: " + cleanName(doc.Name) + "\nColumns: " +
+        whole(num.ClampInt(doc.Colors.Len(), 1, 16)) + "\n#\n"
+    var index = 0
+    while index < doc.Colors.Len() {
+        const color = colorAt(doc.Colors, index)
+        out = out + texts.PadLeft(whole(color.Red8()), 3) + " " + texts.PadLeft(whole(color.Green8()), 3) + " " +
+            texts.PadLeft(whole(color.Blue8()), 3) + "\t" + cleanName(doc.Names.At(index)) + "\n"
+        index += 1
+    }
+    out
+}
+
+fn lineProblem(template String, line i32) String {
+    gio.StrdupPrintf(template, [gio.PrintfD(i64.From(line))])
+}
+
+fn ReadGpl(written String) Result<PaletteDocument, String> {
+    const lines = texts.Split(texts.Replace(texts.Replace(written, "\r\n", "\n"), "\r", "\n"), 10)
+    if lines.Len() == 0 || texts.TrimSpace(lines.At(0)) != "GIMP Palette" {
+        return .Err(gio.Gettext("This is not a GIMP palette."))
+    }
+    var doc = NewPaletteDocument("")
+    var index = 1
+    while index < lines.Len() {
+        const line = texts.TrimSpace(lines.At(index))
+        index += 1
+        if line == "" || text.StartsWith(line, "#") || text.StartsWith(line, "Columns:") { continue }
+        if text.StartsWith(line, "Name:") {
+            doc.Name = texts.TrimSpace(texts.Slice(line, 5, text.ByteLen(line)))
+            continue
+        }
+        readGplColor(&doc, line, index) else error { return .Err(text.Copy(error)) }
+    }
+    .Ok(doc)
+}
+
+fn readGplColor(&doc PaletteDocument, line String, number i32) Result<void, String> {
+    var parts = col.NewVec<i32>()
+    var at u64 = 0
+    const end = text.ByteLen(line)
+    while parts.Len() < 3 {
+        while at < end && texts.Blank(texts.ByteAt(line, at)) { at += 1 }
+        const start = at
+        while at < end && isDigitCode(texts.ByteAt(line, at)) { at += 1 }
+        if at == start return .Err(lineProblem(gio.Gettext("Line %d of the palette is not a color."), number))
+        const value = num.ParseInt(texts.Slice(line, start, at))
+        if value > 255 return .Err(lineProblem(gio.Gettext("Line %d of the palette is out of range."), number))
+        parts.Push(value)
+    }
+    const label = texts.TrimSpace(texts.Slice(line, at, end))
+    doc.Add(Rgb8(col.IntAt(parts, 0), col.IntAt(parts, 1), col.IntAt(parts, 2), 1.0), label)
+    .Ok
+}
+
+fn WriteCss(doc PaletteDocument) String {
+    const prefix = Slug(doc.Name)
+    var out = ":root {\n"
+    var index = 0
+    while index < doc.Colors.Len() {
+        out = out + "  --" + prefix + "-" + whole(index + 1) + ": " + colorAt(doc.Colors, index).Hex() + ";\n"
+        index += 1
+    }
+    out + "}\n"
+}
+
+fn ReadCss(written String) Result<PaletteDocument, String> {
+    var doc = NewPaletteDocument("")
+    const pattern = gio.CompileRegex("--([A-Za-z0-9_-]+)\\s*:\\s*([^;}]+)") else error {
+        return .Err(text.Copy(error.Message))
+    }
+    var found = pattern.Match(written)
+    while found.Matches() {
+        const value = found.Fetch(2) else { "" }
+        const name = found.Fetch(1) else { "" }
+        match ParseColor(value) {
+            Some(color): doc.Add(color, name)
+            None: {}
+        }
+        const more = found.Next() else error { return .Err(text.Copy(error.Message)) }
+        if !more { break }
+    }
+    if doc.Colors.Len() == 0 return .Err(gio.Gettext("No color custom properties were found."))
+    .Ok(doc)
+}
+
+fn WriteJson(doc PaletteDocument) String {
+    var writer = json.NewWriter(true)
+    writer.BeginObject()
+    writer.SetMemberName("name")
+    writer.AddStringValue(doc.Name)
+    writer.SetMemberName("colors")
+    writer.BeginArray()
+    var index = 0
+    while index < doc.Colors.Len() {
+        const color = colorAt(doc.Colors, index)
+        writer.BeginObject()
+        writer.SetMemberName("name")
+        writer.AddStringValue(doc.Names.At(index))
+        writer.SetMemberName("hex")
+        writer.AddStringValue(color.Hex())
+        writer.SetMemberName("rgb")
+        writer.BeginArray()
+        writer.AddIntValue(i64.From(color.Red8()))
+        writer.AddIntValue(i64.From(color.Green8()))
+        writer.AddIntValue(i64.From(color.Blue8()))
+        writer.EndArray()
+        writer.SetMemberName("oklch")
+        writer.AddStringValue(FormatColor(color, .Oklch, false))
+        writer.EndObject()
+        index += 1
+    }
+    writer.EndArray()
+    writer.EndObject()
+    writer.Text() + "\n"
+}
+
+fn notPalette() String { gio.Gettext("The JSON file does not hold a palette.") }
+
+fn ReadJson(written String) Result<PaletteDocument, String> {
+    const parsed = tree.Parse(written) else error { return .Err(json.ErrorText(written, error)) }
+    match parsed {
+        Object(found): {
+            var object = $found
+            var doc = NewPaletteDocument(json.TakeText(&object, "name", ""))
+            const listed = json.TakeArray(&object, "colors") else { return .Err(notPalette()) }
+            var colors = $listed
+            while true {
+                const item = colors.PopFront() else { break }
+                if !addJsonColor(&doc, $item) {
+                    return .Err(gio.Gettext("The JSON palette holds a value that is not a color."))
+                }
+            }
+            return .Ok(doc)
+        }
+        _: { return .Err(notPalette()) }
+    }
+}
+
+fn addJsonColor(&doc PaletteDocument, $item tree.Value) bool {
+    match item {
+        Object(found): {
+            var object = $found
+            const color = ColorFromHex(json.TakeText(&object, "hex", "")) else { return false }
+            doc.Add(color, json.TakeText(&object, "name", ""))
+            return true
+        }
+        Text(code): {
+            const color = ParseColor(code) else { return false }
+            doc.Add(color, "")
+            return true
+        }
+        _: { return false }
+    }
+}
+
+fn aseColor() i32 { 1 }
+
+fn aseGroupStart() i32 { 49153 }
+
+fn aseGroupEnd() i32 { 49154 }
+
+fn putU16(&out num.Octets, value i32) void {
+    out.Push(value / 256)
+    out.Push(value % 256)
+}
+
+fn putU32(&out num.Octets, value i32) void {
+    putU16(&out, value / 65536)
+    putU16(&out, value % 65536)
+}
+
+fn putF32(&out num.Octets, value f64) void {
+    const bits = num.SingleBits(value)
+    out.Push(octetOf(bits >> 24))
+    out.Push(octetOf(bits >> 16))
+    out.Push(octetOf(bits >> 8))
+    out.Push(octetOf(bits))
+}
+
+fn octetOf(bits u32) i32 {
+    const low = i32.From(bits & 255) else { 0 }
+    low
+}
+
+fn putName(&out num.Octets, name String) void {
+    var units = num.NewOctets(0)
+    var at u64 = 0
+    while at < text.ByteLen(name) {
+        const rune = texts.RuneAt(name, at)
+        at += rune.Width
+        const code = i32.From(rune.Code) else { 65533 }
+        if code > 65535 {
+            putU16(&units, 55296 + (code - 65536) / 1024)
+            putU16(&units, 56320 + (code - 65536) % 1024)
+            continue
+        }
+        putU16(&units, code)
+    }
+    putU16(&units, 0)
+    putU16(&out, units.Len() / 2)
+    out.AppendRange(units, 0, units.Len())
+}
+
+fn putBlock(&out num.Octets, kind i32, body num.Octets) void {
+    putU16(&out, kind)
+    putU32(&out, body.Len())
+    out.AppendRange(body, 0, body.Len())
+}
+
+fn WriteAse(doc PaletteDocument) num.Octets {
+    var out = textOctets("ASEF")
+    putU16(&out, 1)
+    putU16(&out, 0)
+    putU32(&out, doc.Colors.Len() + 2)
+    var group = num.NewOctets(0)
+    putName(&group, doc.Name)
+    putBlock(&out, aseGroupStart(), group)
+    var index = 0
+    while index < doc.Colors.Len() {
+        const color = colorAt(doc.Colors, index)
+        var body = num.NewOctets(0)
+        putName(&body, doc.Names.At(index))
+        body.AppendText("RGB ")
+        putF32(&body, num.Real(color.Red8()) / 255.0)
+        putF32(&body, num.Real(color.Green8()) / 255.0)
+        putF32(&body, num.Real(color.Blue8()) / 255.0)
+        putU16(&body, 2)
+        putBlock(&out, aseColor(), body)
+        index += 1
+    }
+    putBlock(&out, aseGroupEnd(), num.NewOctets(0))
+    out
+}
+
+/// Reads big endian values; once a read passes the end, Cut stays true and every read gives zero.
+struct swatchReader {
+    data num.Octets
+    at i32
+    Cut bool
+
+    fn need(&self, amount i32) bool {
+        if amount < 0 || amount > self.data.Len() - self.at { self.Cut = true }
+        !self.Cut
+    }
+
+    fn u16(&self) i32 {
+        if !self.need(2) return 0
+        const value = self.data.At(self.at) * 256 + self.data.At(self.at + 1)
+        self.at += 2
+        value
+    }
+
+    /// Reads a 32 bit count; one too large for the file is negative.
+    fn count(&self) i32 {
+        if !self.need(4) return 0
+        const high = self.u16()
+        const low = self.u16()
+        if high >= 32768 return -1
+        high * 65536 + low
+    }
+
+    fn f32(&self) f64 {
+        if !self.need(4) return 0.0
+        var bits u32 = 0
+        var index = 0
+        while index < 4 {
+            const octet = u32.From(self.data.At(self.at + index)) else { 0 }
+            bits = bits << 8 | octet
+            index += 1
+        }
+        self.at += 4
+        num.SingleOfBits(bits)
+    }
+
+    fn tag(&self) String {
+        if !self.need(4) return ""
+        var out = ""
+        var index = 0
+        while index < 4 {
+            const code = u64.From(self.data.At(self.at + index)) else { 0 }
+            out = out + texts.FromCode(code)
+            index += 1
+        }
+        self.at += 4
+        out
+    }
+
+    fn name(&self) String {
+        const count = self.u16()
+        var out = ""
+        var index = 0
+        while index < count && !self.Cut {
+            const unit = self.u16()
+            index += 1
+            if unit == 0 { continue }
+            if unit >= 55296 && unit < 56320 && index < count {
+                const low = self.u16()
+                index += 1
+                const paired = low >= 56320 && low < 57344
+                out = out + unitText(if paired { 65536 + (unit - 55296) * 1024 + low - 56320 } else { 65533 })
+                continue
+            }
+            out = out + unitText(if unit >= 55296 && unit < 57344 { 65533 } else { unit })
+        }
+        out
+    }
+}
+
+fn unitText(code i32) String {
+    const value = u64.From(code) else { return "" }
+    texts.FromCode(value)
+}
+
+fn cutShort() String { gio.Gettext("The swatch file is cut short.") }
+
+fn ReadAse(data num.Octets) Result<PaletteDocument, String> {
+    var reader = swatchReader { data = data.Slice(0, data.Len()) at = 0 Cut = false }
+    if data.Len() < 12 || reader.tag() != "ASEF" return .Err(gio.Gettext("This is not an Adobe swatch file."))
+    discard reader.u16()
+    discard reader.u16()
+    const blocks = reader.count()
+    var doc = NewPaletteDocument("")
+    var index = 0
+    while blocks < 0 || index < blocks {
+        index += 1
+        const kind = reader.u16()
+        const length = reader.count()
+        if reader.Cut || !reader.need(length) return .Err(cutShort())
+        const end = reader.at + length
+        if kind == aseGroupStart() {
+            const group = reader.name()
+            if doc.Name == "" { doc.Name = group }
+        }
+        if kind == aseColor() {
+            readSwatch(&reader, &doc) else error { return .Err(text.Copy(error)) }
+        }
+        if reader.Cut return .Err(cutShort())
+        if reader.at > end return .Err(gio.Gettext("The swatch file has a damaged block."))
+        reader.at = end
+    }
+    if doc.Colors.Len() == 0 return .Err(gio.Gettext("The swatch file holds no colors."))
+    .Ok(doc)
+}
+
+fn readSwatch(&reader swatchReader, &doc PaletteDocument) Result<void, String> {
+    const label = reader.name()
+    const model = reader.tag()
+    if reader.Cut return .Err(cutShort())
+    if model == "Gray" {
+        const gray = reader.f32()
+        doc.Add(NewColor(gray, gray, gray, 1.0), label)
+        return .Ok
+    }
+    if model != "RGB " && model != "CMYK" && model != "LAB " {
+        return .Err(gio.Gettext("The swatch file uses an unknown color model."))
+    }
+    const first = reader.f32()
+    const second = reader.f32()
+    const third = reader.f32()
+    if model == "RGB " { doc.Add(NewColor(first, second, third, 1.0), label) }
+    if model == "LAB " { doc.Add(ColorFromLab(first * 100.0, second, third, 1.0), label) }
+    if model == "CMYK" {
+        const black = reader.f32()
+        doc.Add(ColorFromCmyk(first, second, third, black, 1.0), label)
+    }
+    .Ok
+}

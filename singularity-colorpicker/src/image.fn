@@ -1,0 +1,190 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.imaging as imaging
+import sinty.numeric as num
+import sit
+import sit.gio as gio
+import std.format
+import std.text
+
+fn maxImageSide() i32 { 1600 }
+
+/// An image a palette is taken from, no larger than 1600 pixels on a side.
+struct LoadedImage {
+    Title String
+    Path String
+    SourceWidth i32
+    SourceHeight i32
+    Pixels imaging.Raster
+    textures col.Map<sit.Texture>
+    palettes col.Map<col.Vec<PaletteColor>>
+
+    /// The image as a person with a deficiency sees it.
+    fn Texture(&self, kind Deficiency) Option<sit.Texture> {
+        const key = DeficiencyId(kind)
+        var cached Option<sit.Texture> = .None
+        discard self.textures.Visit(key, fn(found sit.Texture) void capture(&cached) { cached = .Some(found) })
+        match cached {
+            Some(found): { return .Some(found) }
+            None: {}
+        }
+        const width = self.Pixels.Width
+        const height = self.Pixels.Height
+        var data = self.Pixels.Pixels.Slice(0, self.Pixels.Pixels.Len())
+        SimulatePixels(&data, width, height, width * 4, kind)
+        const made = textureOf(width, height, data) else { return .None }
+        self.textures.Set(key, made)
+        .Some(made)
+    }
+
+    /// The dominant colors of the image, largest share first.
+    fn Palette(&self, count i32) col.Vec<PaletteColor> {
+        const key = format.I64(i64.From(count))
+        var cached Option<col.Vec<PaletteColor>> = .None
+        discard self.palettes.Visit(key, fn(found col.Vec<PaletteColor>) void capture(&cached) { cached = .Some(copyPalette(found)) })
+        match cached {
+            Some(found): { return found }
+            None: {}
+        }
+        const made = PaletteFromPixels(self.Pixels.Pixels, self.Pixels.Width, self.Pixels.Height, self.Pixels.Width * 4, count)
+        self.palettes.Set(key, copyPalette(made))
+        made
+    }
+
+    /// Writes the image as a PNG file, which becomes its path.
+    fn RememberAs(&self, path String) Result<void, String> {
+        discard gio.MkdirWithParents(gio.PathDirname(path), 448)
+        const encoded = imaging.EncodePng(self.Pixels) else { return .Err("the image cannot be written") }
+        const data = encoded.ToBytes() else { return .Err("the image cannot be written") }
+        gio.FileSetContents(path, data) else error { return .Err(text.Copy(error.Message)) }
+        self.Path = text.Copy(path)
+        .Ok
+    }
+}
+
+fn copyPalette(list col.Vec<PaletteColor>) col.Vec<PaletteColor> {
+    var copy = col.NewVec<PaletteColor>()
+    list.Each(fn(index i32, entry PaletteColor) void capture(&copy) {
+        discard index
+        copy.Push(entry)
+    })
+    copy
+}
+
+fn textureOf(width i32, height i32, data num.Octets) Option<sit.Texture> {
+    const raw = data.ToBytes() else { return .None }
+    const stride = u64.From(width * 4) else { return .None }
+    .Some(sit.NewMemoryTexture(width, height, .R8G8B8A8, raw, stride))
+}
+
+/// Gives a raster four channels, opaque when it had none.
+fn withOpacity(raster imaging.Raster) imaging.Raster {
+    if raster.Channels == 4 return raster.Copy()
+    const count = raster.Width * raster.Height
+    var out = num.NewOctets(count * 4)
+    const grey = raster.Channels < 3
+    var index = 0
+    while index < count {
+        const from = index * raster.Channels
+        const red = raster.Pixels.At(from)
+        out.Set(index * 4, red)
+        out.Set(index * 4 + 1, if grey { red } else { raster.Pixels.At(from + 1) })
+        out.Set(index * 4 + 2, if grey { red } else { raster.Pixels.At(from + 2) })
+        out.Set(index * 4 + 3, 255)
+        index += 1
+    }
+    imaging.Raster { Width = raster.Width Height = raster.Height Channels = 4 Pixels = out }
+}
+
+/// Scales a raster down until no side is longer than the limit.
+fn fitted(raster imaging.Raster) imaging.Raster {
+    const longest = num.MaxInt(raster.Width, raster.Height)
+    if longest <= maxImageSide() return raster.Copy()
+    const scale = num.Real(maxImageSide()) / num.Real(longest)
+    const width = num.MaxInt(1, num.Int(num.Real(raster.Width) * scale))
+    const height = num.MaxInt(1, num.Int(num.Real(raster.Height) * scale))
+    const smaller = raster.Scaled(width, height) else { return raster.Copy() }
+    smaller
+}
+
+/// The pixels kept of an image and the size it had.
+struct imagePixels {
+    width i32
+    height i32
+    kept imaging.Raster
+}
+
+fn keptPixels(raster imaging.Raster) imagePixels {
+    imagePixels { width = raster.Width height = raster.Height kept = withOpacity(fitted(raster)) }
+}
+
+fn newLoadedImage(pixels imagePixels, title String, path String) LoadedImage {
+    LoadedImage {
+        Title = text.Copy(title)
+        Path = text.Copy(path)
+        SourceWidth = pixels.width
+        SourceHeight = pixels.height
+        Pixels = pixels.kept.Copy()
+        textures = col.NewMap<sit.Texture>()
+        palettes = col.NewMap<col.Vec<PaletteColor>>()
+    }
+}
+
+/// What the worker could read of an image file.
+enum readImage {
+    Decoded(imagePixels)
+    Encoded(num.Octets)
+    Failed(String)
+}
+
+fn readImageFile(path String) readImage {
+    const raw = gio.FileGetContents(path) else error { return .Failed(text.Copy(error.Message)) }
+    const data = num.OctetsOf(raw) else { return .Failed("") }
+    const raster = imaging.DecodeRaster(data) else { return .Encoded(data) }
+    .Decoded(keptPixels(raster))
+}
+
+/// Reads an image file off the interface thread; an empty title stands for the name of the file.
+fn LoadImageFile(path String, title String, $done fn($Result<LoadedImage, String>) void) void {
+    const shown = if title != "" { text.Copy(title) } else { gio.PathBasename(path) }
+    const source = text.Copy(path)
+    const origin = text.Copy(path)
+    const queued = sinty.RunWithResult<readImage>(
+        fn() readImage capture($source) { readImageFile(source) },
+        fn(found readImage) void capture($done, $shown, $origin) {
+            match found {
+                Decoded(pixels): done(.Ok(newLoadedImage(pixels, shown, origin)))
+                Encoded(data): done(imageOfData(data, shown, origin))
+                Failed(message): done(.Err(text.Copy(message)))
+            }
+        }
+    )
+    discard queued
+}
+
+/// Decodes the formats that only the toolkit reads: GIF, WebP, TIFF and SVG.
+fn imageOfData(data num.Octets, title String, path String) Result<LoadedImage, String> {
+    const raw = data.ToBytes() else { return .Err(gio.Gettext("The file is not an image.")) }
+    const texture = sit.NewTextureFromBytes(raw) else { return .Err(gio.Gettext("The file is not an image.")) }
+    imageOfTexture(texture, title, path)
+}
+
+/// Takes the pixels of a texture.
+fn imageOfTexture(texture sit.Texture, title String, path String) Result<LoadedImage, String> {
+    const width = texture.GetWidth()
+    const height = texture.GetHeight()
+    if width <= 0 || height <= 0 return .Err(gio.Gettext("The image is empty."))
+    const pixels = texture.Download(.R8G8B8A8) else { return .Err(gio.Gettext("The image is empty.")) }
+    const data = num.OctetsOf(pixels.Data) else { return .Err(gio.Gettext("The image is empty.")) }
+    const stride = i32.From(pixels.Stride) else { return .Err(gio.Gettext("The image is empty.")) }
+    var packed = num.NewOctets(0)
+    var row = 0
+    while row < height {
+        packed.AppendRange(data, row * stride, width * 4)
+        row += 1
+    }
+    const raster = imaging.Raster { Width = width Height = height Channels = 4 Pixels = packed }
+    .Ok(newLoadedImage(keptPixels(raster), title, path))
+}

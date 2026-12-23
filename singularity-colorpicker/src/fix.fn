@@ -1,0 +1,159 @@
+package main
+
+import sinty.numeric as num
+
+/// The closest color that reaches a contrast target, or why there is none.
+struct ContrastSuggestion {
+    Original Color
+    Other Color
+    Suggested Color
+    Target f64
+    Before f64
+    After f64
+    LightnessBefore f64
+    LightnessAfter f64
+    AlreadyPasses bool
+    Found bool
+    ChromaKept bool
+}
+
+fn scanStep() f64 { 0.002 }
+
+fn nudgeStep() f64 { 0.0005 }
+
+fn gamutEpsilon() f64 { 0.0000001 }
+
+fn RequiredContrast(aaa bool, large bool) f64 {
+    if large && aaa return ContrastAAALarge()
+    if large return ContrastAALarge()
+    if aaa return ContrastAAA()
+    ContrastAA()
+}
+
+fn insideGamut(value f64) bool {
+    value >= -gamutEpsilon() && value <= 1.0 + gamutEpsilon()
+}
+
+fn OklchInGamut(l f64, c f64, h f64) bool {
+    const angle = h * num.Pi() / 180.0
+    const linear = OklabToLinear(l, c * num.Cos(angle), c * num.Sin(angle))
+    insideGamut(linear.X) && insideGamut(linear.Y) && insideGamut(linear.Z)
+}
+
+fn passesAt(l f64, c f64, h f64, other Color, target f64) bool {
+    if !OklchInGamut(l, c, h) return false
+    ContrastRatio(ColorFromOklch(l, c, h, 1.0), other) >= target
+}
+
+fn quantized(l f64, c f64, h f64) Color {
+    const color = ColorFromOklch(l, c, h, 1.0)
+    Rgb8(color.Red8(), color.Green8(), color.Blue8(), 1.0)
+}
+
+struct lightnessHit {
+    lightness f64
+    shade Color
+}
+
+fn searchLightness(from f64, c f64, h f64, direction f64, other Color, target f64) Option<lightnessHit> {
+    var before = from
+    var l = from
+    while true {
+        l = num.Clamp(l + direction * scanStep(), 0.0, 1.0)
+        if !OklchInGamut(l, c, h) return .None
+        if passesAt(l, c, h, other, target) { break }
+        if l <= 0.0 || l >= 1.0 return .None
+        before = l
+    }
+    var fails = before
+    var works = l
+    var index = 0
+    while index < 40 {
+        const middle = (fails + works) / 2.0
+        if passesAt(middle, c, h, other, target) { works = middle } else { fails = middle }
+        index += 1
+    }
+    var candidate = works
+    index = 0
+    while index < 400 {
+        if !OklchInGamut(candidate, c, h) return .None
+        const shade = quantized(candidate, c, h)
+        if ContrastRatio(shade, other) >= target {
+            return .Some(lightnessHit { lightness = candidate shade = shade })
+        }
+        candidate += direction * nudgeStep()
+        if candidate < 0.0 || candidate > 1.0 return .None
+        index += 1
+    }
+    .None
+}
+
+fn bestForChroma(from f64, c f64, h f64, other Color, target f64) Option<lightnessHit> {
+    const up = searchLightness(from, c, h, 1.0, other, target)
+    const down = searchLightness(from, c, h, -1.0, other, target)
+    const lighter = up else { return down }
+    const darker = down else { return .Some(lighter) }
+    if num.Abs(lighter.lightness - from) <= num.Abs(darker.lightness - from) return .Some(lighter)
+    .Some(darker)
+}
+
+/// Finds the nearest color that reaches the target on the other, keeping hue and, when it can, chroma.
+fn SuggestContrast(adjust Color, other Color, target f64) ContrastSuggestion {
+    const solidOther = other.Over(White())
+    const solid = adjust.Over(solidOther)
+    const before = ContrastRatio(solid, solidOther)
+    const start = solid.ToOklch()
+    var result = ContrastSuggestion {
+        Original = solid
+        Other = solidOther
+        Suggested = solid
+        Target = target
+        Before = before
+        After = before
+        LightnessBefore = start.X
+        LightnessAfter = start.X
+        AlreadyPasses = false
+        Found = false
+        ChromaKept = true
+    }
+    if before >= target {
+        result.AlreadyPasses = true
+        result.Found = true
+        return result
+    }
+    var step = 0
+    while step <= 10 {
+        const scale = num.Real(10 - step) / 10.0
+        const first = bestForChroma(start.X, start.Y * scale, start.Z, solidOther, target) else {
+            step += 1
+            continue
+        }
+        const best = if step > 0 { mostChroma(start, scale, solidOther, target, first) } else { first }
+        result.Found = true
+        result.ChromaKept = step == 0
+        result.Suggested = best.shade
+        result.LightnessAfter = best.lightness
+        result.After = ContrastRatio(best.shade, solidOther)
+        return result
+    }
+    result
+}
+
+fn mostChroma(start Triple, scale f64, other Color, target f64, first lightnessHit) lightnessHit {
+    var works = scale
+    var fails = scale + 0.1
+    var best = first
+    var index = 0
+    while index < 12 {
+        const middle = (works + fails) / 2.0
+        match bestForChroma(start.X, start.Y * middle, start.Z, other, target) {
+            Some(hit): {
+                works = middle
+                best = hit
+            }
+            None: { fails = middle }
+        }
+        index += 1
+    }
+    best
+}

@@ -1,0 +1,288 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.json
+import sinty.numeric as num
+import sit.gio as gio
+import std.text
+
+/// Why an intent could not be done.
+struct IntentProblem {
+    Kind sinty.IntentFailure
+    Message String
+}
+
+fn problemOf(kind sinty.IntentFailure, message String) IntentProblem {
+    IntentProblem { Kind = kind Message = message + "" }
+}
+
+fn textArgument(call sinty.AgentCall, key String) String {
+    var arguments = sinty.AgentArguments(call)
+    gio.StrStrip(sinty.AgentText(&arguments, key))
+}
+
+/// Reads a color argument in any notation, or as a CSS name.
+fn colorArgument(call sinty.AgentCall, key String) Result<Color, IntentProblem> {
+    const value = textArgument(call, key)
+    if value == "" {
+        return .Err(problemOf(.InvalidArgument, "give " + key + " as hex, rgb(), hsl(), oklch() or a CSS color name"))
+    }
+    match ParseColor(value) {
+        Some(color): { return .Ok(color) }
+        None: {}
+    }
+    match LookupColor(value) {
+        Some(color): { return .Ok(color) }
+        None: {}
+    }
+    .Err(problemOf(.InvalidArgument, value + " is not a color"))
+}
+
+fn twoPlaces(value f64) String {
+    gio.StrdupPrintf("%.2f", [gio.PrintfF(num.Round(value * 100.0) / 100.0)])
+}
+
+fn writeText(&writer json.Writer, key String, value String) void {
+    writer.SetMemberName(key)
+    writer.AddStringValue(value)
+}
+
+fn writeFlag(&writer json.Writer, key String, value bool) void {
+    writer.SetMemberName(key)
+    writer.AddBooleanValue(value)
+}
+
+fn savedInFile(color Color) bool { holdsColor(NewHistory(historyPath()).Items, color) }
+
+fn holdsColor(colors col.Vec<Color>, color Color) bool {
+    const wanted = color.HexWithAlpha()
+    var found = false
+    colors.Each(fn(index i32, one Color) void capture(wanted, &found) {
+        discard index
+        if one.HexWithAlpha() == wanted { found = true }
+    })
+    found
+}
+
+fn answerIntent(call sinty.AgentCall, $result Result<String, IntentProblem>) void {
+    match result {
+        Ok(value): sinty.ReplyIntent(call, value)
+        Err(problem): sinty.FailIntent(call, problem.Kind, problem.Message)
+    }
+}
+
+fn describeIntent(call sinty.AgentCall) Result<String, IntentProblem> {
+    const color = colorArgument(call, "color") else problem { return .Err(problem) }
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    for kind in AllFormats() { writeText(&writer, FormatId(kind), FormatColor(color, kind, false)) }
+    const nearest = NearestName(color)
+    writeText(&writer, "nearest_name", nearest.Name)
+    writeFlag(&writer, "exact_name", nearest.Distance < 0.5)
+    writeText(&writer, "on_white", twoPlaces(ContrastRatio(color, White())))
+    writeText(&writer, "on_black", twoPlaces(ContrastRatio(color, Black())))
+    writer.EndObject()
+    .Ok(writer.Text())
+}
+
+fn contrastIntent(call sinty.AgentCall) Result<String, IntentProblem> {
+    const front = colorArgument(call, "foreground") else problem { return .Err(problem) }
+    const back = colorArgument(call, "background") else problem { return .Err(problem) }
+    const aaa = gio.AsciiStrup(textArgument(call, "level")) == "AAA"
+    var arguments = sinty.AgentArguments(call)
+    const large = sinty.AgentBool(&arguments, "large_text")
+    const target = RequiredContrast(aaa, large)
+    const suggestion = SuggestContrast(front, back, target)
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    writeText(&writer, "ratio", twoPlaces(suggestion.Before))
+    writeText(&writer, "required", twoPlaces(target))
+    writeFlag(&writer, "passes", suggestion.AlreadyPasses)
+    writer.SetMemberName("checks")
+    writer.BeginObject()
+    writeFlag(&writer, "AA", suggestion.Before >= RequiredContrast(false, false))
+    writeFlag(&writer, "AA_large", suggestion.Before >= RequiredContrast(false, true))
+    writeFlag(&writer, "AAA", suggestion.Before >= RequiredContrast(true, false))
+    writeFlag(&writer, "AAA_large", suggestion.Before >= RequiredContrast(true, true))
+    writer.EndObject()
+    if !suggestion.AlreadyPasses { writeSuggestion(&writer, suggestion) }
+    writer.EndObject()
+    .Ok(writer.Text())
+}
+
+fn writeSuggestion(&writer json.Writer, suggestion ContrastSuggestion) void {
+    if suggestion.Found {
+        writeText(&writer, "suggested_foreground", suggestion.Suggested.Hex())
+        writeText(&writer, "suggested_ratio", twoPlaces(suggestion.After))
+        return
+    }
+    writer.SetMemberName("suggested_foreground")
+    writer.AddNullValue()
+    writeText(&writer, "hint", "no text color of this hue reaches the target on this background; change the background")
+}
+
+fn paletteIntent(call sinty.AgentCall) Result<String, IntentProblem> {
+    const color = colorArgument(call, "color") else problem { return .Err(problem) }
+    const harmony = textArgument(call, "harmony")
+    const kind = HarmonyFromId(if harmony == "" { "shades" } else { harmony + "" })
+    if harmony != "" && HarmonyId(kind) != harmony {
+        return .Err(problemOf(.InvalidArgument, "unknown harmony " + harmony))
+    }
+    var arguments = sinty.AgentArguments(call)
+    const steps = i32.From(sinty.AgentNumber(&arguments, "steps", 6, 2, 12)) else { 6 }
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    writeText(&writer, "harmony", HarmonyId(kind))
+    writer.SetMemberName("colors")
+    writer.BeginArray()
+    GeneratePalette(color, kind, steps).Each(fn(index i32, shade Color) void capture(&writer) {
+        discard index
+        writer.AddStringValue(shade.Hex())
+    })
+    writer.EndArray()
+    writer.EndObject()
+    .Ok(writer.Text())
+}
+
+fn blindnessIntent(call sinty.AgentCall) Result<String, IntentProblem> {
+    const color = colorArgument(call, "color") else problem { return .Err(problem) }
+    const paired = textArgument(call, "other") != ""
+    var second = color
+    if paired {
+        const other = colorArgument(call, "other") else problem { return .Err(problem) }
+        second = other
+    }
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    for kind in Deficiencies() {
+        writer.SetMemberName(DeficiencyId(kind))
+        writer.BeginObject()
+        const seen = Simulate(color, kind)
+        writeText(&writer, "color", seen.Hex())
+        if paired {
+            const seenOther = Simulate(second, kind)
+            const difference = seen.DeltaE(seenOther)
+            writeText(&writer, "other", seenOther.Hex())
+            writeText(&writer, "difference", twoPlaces(difference))
+            writeFlag(&writer, "distinguishable", difference >= 10.0)
+        }
+        writer.EndObject()
+    }
+    writer.EndObject()
+    .Ok(writer.Text())
+}
+
+fn historyIntent() String {
+    reloadHistory()
+    var writer = json.NewWriter(false)
+    writer.BeginArray()
+    savedColors().Each(fn(index i32, color Color) void capture(&writer) {
+        discard index
+        writer.AddStringValue(color.SavedHex())
+    })
+    writer.EndArray()
+    writer.Text()
+}
+
+fn undoAnswer(done String, code String, undo String) String {
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    writeText(&writer, done, code)
+    writeText(&writer, "undo", undo + " with color " + code)
+    writer.EndObject()
+    writer.Text()
+}
+
+fn historyProblem() String {
+    history.With(fn(saved History) String {
+        peek<String, String>(saved.LoadError, fn(message String) String { text.Copy(message) }, "write failed")
+    })
+}
+
+fn saveIntent(call sinty.AgentCall) Result<String, IntentProblem> {
+    const color = colorArgument(call, "color") else problem { return .Err(problem) }
+    saveColor(color)
+    if !savedInFile(color) return .Err(problemOf(.Failed, "the color was not saved: " + historyProblem()))
+    .Ok(undoAnswer("saved", color.SavedHex(), "colorpicker_remove"))
+}
+
+fn removeIntent(call sinty.AgentCall) Result<String, IntentProblem> {
+    const color = colorArgument(call, "color") else problem { return .Err(problem) }
+    reloadHistory()
+    const wanted = color.HexWithAlpha()
+    var present Option<Color> = .None
+    savedColors().Each(fn(index i32, one Color) void capture(wanted, &present) {
+        discard index
+        if one.HexWithAlpha() == wanted { present = .Some(one) }
+    })
+    const found = present else { return .Err(problemOf(.NotFound, color.Hex() + " is not in the history")) }
+    forgetColor(found)
+    if savedInFile(color) return .Err(problemOf(.Failed, color.Hex() + " is still in the history"))
+    .Ok(undoAnswer("removed", color.SavedHex(), "colorpicker_save"))
+}
+
+fn copyIntent(call sinty.AgentCall) Result<String, IntentProblem> {
+    const color = colorArgument(call, "color") else problem { return .Err(problem) }
+    const asked = textArgument(call, "format")
+    const value = FormatColor(color, FormatFromId(if asked == "" { "hex" } else { asked + "" }), false)
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    writeText(&writer, "copied", value)
+    writer.SetMemberName("private")
+    writer.BeginObject()
+    writer.SetMemberName("clipboard")
+    writer.BeginObject()
+    writeText(&writer, "text", value)
+    writeFlag(&writer, "sensitive", false)
+    writer.SetMemberName("clear_after")
+    writer.AddIntValue(0)
+    writer.EndObject()
+    writer.EndObject()
+    writer.EndObject()
+    .Ok(writer.Text())
+}
+
+/// Adds what the system agent can ask of Color Picker.
+fn installIntents(host sinty.AppHost) void {
+    host.AddIntent("colorpicker_describe",
+        "A color in every notation (hex, rgb, hsl, hsv, cmyk, lab, lch, oklch), its nearest CSS name and its contrast on white and on black.",
+        "{\"type\":\"object\",\"properties\":{\"color\":{\"type\":\"string\"}},\"required\":[\"color\"]}",
+        .Read,
+        fn(call sinty.AgentCall) void { answerIntent(call, describeIntent(call)) })
+    host.AddIntent("colorpicker_contrast",
+        "WCAG contrast between a text color and a background, whether it passes AA or AAA, and the closest text color that would pass.",
+        "{\"type\":\"object\",\"properties\":{\"foreground\":{\"type\":\"string\"},\"background\":{\"type\":\"string\"},\"level\":{\"type\":\"string\",\"enum\":[\"AA\",\"AAA\"]},\"large_text\":{\"type\":\"boolean\"}},\"required\":[\"foreground\",\"background\"]}",
+        .Read,
+        fn(call sinty.AgentCall) void { answerIntent(call, contrastIntent(call)) })
+    host.AddIntent("colorpicker_palette",
+        "Generate shades, tints, complementary, analogous or triadic colors from a base color.",
+        "{\"type\":\"object\",\"properties\":{\"color\":{\"type\":\"string\"},\"harmony\":{\"type\":\"string\",\"enum\":[\"shades\",\"tints\",\"complementary\",\"analogous\",\"triadic\"]},\"steps\":{\"type\":\"integer\"}},\"required\":[\"color\"]}",
+        .Read,
+        fn(call sinty.AgentCall) void { answerIntent(call, paletteIntent(call)) })
+    host.AddIntent("colorpicker_color_blindness",
+        "How a color, or a pair of colors, looks with protanopia, deuteranopia, tritanopia and achromatopsia, and whether a pair stays distinguishable.",
+        "{\"type\":\"object\",\"properties\":{\"color\":{\"type\":\"string\"},\"other\":{\"type\":\"string\"}},\"required\":[\"color\"]}",
+        .Read,
+        fn(call sinty.AgentCall) void { answerIntent(call, blindnessIntent(call)) })
+    host.AddIntent("colorpicker_history",
+        "The colors saved in Color Picker, newest first, as hex.",
+        "{\"type\":\"object\",\"properties\":{}}",
+        .Read,
+        fn(call sinty.AgentCall) void { sinty.ReplyIntent(call, historyIntent()) })
+    host.AddIntent("colorpicker_save",
+        "Save a color at the top of the Color Picker history.",
+        "{\"type\":\"object\",\"properties\":{\"color\":{\"type\":\"string\"}},\"required\":[\"color\"]}",
+        .Undoable,
+        fn(call sinty.AgentCall) void { answerIntent(call, saveIntent(call)) })
+    host.AddIntent("colorpicker_remove",
+        "Remove a color from the Color Picker history.",
+        "{\"type\":\"object\",\"properties\":{\"color\":{\"type\":\"string\"}},\"required\":[\"color\"]}",
+        .Undoable,
+        fn(call sinty.AgentCall) void { answerIntent(call, removeIntent(call)) })
+    host.AddIntent("colorpicker_copy",
+        "Copy a color to the clipboard in a chosen notation so the person can paste it.",
+        "{\"type\":\"object\",\"properties\":{\"color\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"hex\",\"rgb\",\"hsl\",\"hsv\",\"cmyk\",\"lab\",\"lch\",\"oklch\"]}},\"required\":[\"color\"]}",
+        .Undoable,
+        fn(call sinty.AgentCall) void { answerIntent(call, copyIntent(call)) })
+}

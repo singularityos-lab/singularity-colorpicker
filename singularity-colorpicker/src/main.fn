@@ -1,0 +1,49 @@
+package main
+
+import sinty
+import sinty.i18n
+
+fn main(args [String]) i32 {
+    i18n.SetLocale("singularity-colorpicker", i18n.ProgramLocaleDirectory())
+    if wantsPick(args) && pickInShell() return 0
+    sinty.RunApp<ColorPickerApp>(
+        applicationId(),
+        "singularity-colorpicker",
+        "Color Picker",
+        true,
+        args,
+        fn(host sinty.AppHost) ColorPickerApp { NewColorPickerApp(host) }
+    )
+}
+
+fn wantsPick(args [String]) bool {
+    var index usize = 0
+    while index < len(args) {
+        if args[index] == "--pick" return true
+        index += 1
+    }
+    false
+}
+
+/// Asks the shell to pick a color without a window; false when the shell cannot.
+fn pickInShell() bool {
+    const bus = sinty.SessionBus() else { return false }
+    const reply = bus.CallSync(
+        "dev.sinty.desktop",
+        "/dev/sinty/colorpicker/Picker",
+        "dev.sinty.colorpicker.Picker",
+        "Pick",
+        sinty.VariantTuple0(),
+        2000
+    )
+    match reply {
+        Ok(value): {
+            discard value
+            true
+        }
+        Err(message): {
+            discard message
+            false
+        }
+    }
+}

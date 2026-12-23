@@ -1,0 +1,301 @@
+package main
+
+import sinty.collections as col
+import sinty.numeric as num
+import sit.gio as gio
+
+/// One dominant color and the part of the image it covers, from 0 to 1.
+struct PaletteColor {
+    Shade Color
+    Share f64
+}
+
+fn minColors() i32 { 5 }
+
+fn maxColors() i32 { 12 }
+
+fn maxIterations() i32 { 60 }
+
+fn mergeDistance() f64 { 0.015 }
+
+fn binCount() i32 { 32768 }
+
+/// Weighted points in OKLab, three numbers each.
+struct Points {
+    Lab num.Numbers
+    Weight num.Numbers
+
+    fn Count(self) i32 { self.Weight.Len() }
+}
+
+fn zeros(count i32) num.Numbers {
+    var list = num.NewNumbers()
+    var index = 0
+    while index < count {
+        list.Push(0.0)
+        index += 1
+    }
+    list
+}
+
+fn addAt(&list num.Numbers, index i32, value f64) void {
+    list.Set(index, list.At(index) + value)
+}
+
+fn BinPixels(data num.Octets, width i32, height i32, stride i32) Points {
+    var red = zeros(binCount())
+    var green = zeros(binCount())
+    var blue = zeros(binCount())
+    var amount = zeros(binCount())
+    var y = 0
+    while y < height {
+        var at = y * stride
+        const end = at + width * 4
+        while at < end {
+            const r = data.At(at)
+            const g = data.At(at + 1)
+            const b = data.At(at + 2)
+            const opacity = data.At(at + 3)
+            at += 4
+            if opacity < 128 { continue }
+            const key = r / 8 * 1024 + g / 8 * 32 + b / 8
+            addAt(&red, key, num.Real(r))
+            addAt(&green, key, num.Real(g))
+            addAt(&blue, key, num.Real(b))
+            addAt(&amount, key, 1.0)
+        }
+        y += 1
+    }
+    var points = Points { Lab = num.NewNumbers() Weight = num.NewNumbers() }
+    var bin = 0
+    while bin < binCount() {
+        const n = amount.At(bin)
+        if n > 0.0 {
+            const lab = LinearToOklab(
+                ToLinear(red.At(bin) / n / 255.0),
+                ToLinear(green.At(bin) / n / 255.0),
+                ToLinear(blue.At(bin) / n / 255.0)
+            )
+            points.Lab.Push(lab.X)
+            points.Lab.Push(lab.Y)
+            points.Lab.Push(lab.Z)
+            points.Weight.Push(n)
+        }
+        bin += 1
+    }
+    points
+}
+
+fn squaredDistance(p num.Numbers, i i32, c num.Numbers, j i32) f64 {
+    const dl = p.At(i * 3) - c.At(j * 3)
+    const da = p.At(i * 3 + 1) - c.At(j * 3 + 1)
+    const db = p.At(i * 3 + 2) - c.At(j * 3 + 2)
+    dl * dl + da * da + db * db
+}
+
+fn nearestCenter(p num.Numbers, i i32, c num.Numbers, k i32) i32 {
+    var index = 0
+    var best = num.MaxReal()
+    var j = 0
+    while j < k {
+        const d = squaredDistance(p, i, c, j)
+        if d < best {
+            best = d
+            index = j
+        }
+        j += 1
+    }
+    index
+}
+
+fn copyPoint(from num.Numbers, i i32, &to num.Numbers, j i32) void {
+    to.Set(j * 3, from.At(i * 3))
+    to.Set(j * 3 + 1, from.At(i * 3 + 1))
+    to.Set(j * 3 + 2, from.At(i * 3 + 2))
+}
+
+fn seedCenters(points Points, k i32, &random gio.Rand) num.Numbers {
+    const n = points.Count()
+    var centers = zeros(k * 3)
+    var first = 0
+    var i = 0
+    while i < n {
+        if points.Weight.At(i) > points.Weight.At(first) { first = i }
+        i += 1
+    }
+    copyPoint(points.Lab, first, &centers, 0)
+    var closest = num.NewNumbers()
+    i = 0
+    while i < n {
+        closest.Push(squaredDistance(points.Lab, i, centers, 0))
+        i += 1
+    }
+    var c = 1
+    while c < k {
+        const pick = drawPoint(points, closest, &random)
+        copyPoint(points.Lab, pick, &centers, c)
+        i = 0
+        while i < n {
+            const d = squaredDistance(points.Lab, i, centers, c)
+            if d < closest.At(i) { closest.Set(i, d) }
+            i += 1
+        }
+        c += 1
+    }
+    centers
+}
+
+fn drawPoint(points Points, closest num.Numbers, &random gio.Rand) i32 {
+    const n = points.Count()
+    var total = 0.0
+    var i = 0
+    while i < n {
+        total += closest.At(i) * points.Weight.At(i)
+        i += 1
+    }
+    if total <= 0.0 return random.IntRange(0, n)
+    const target = random.Double() * total
+    var reached = 0.0
+    i = 0
+    while i < n {
+        reached += closest.At(i) * points.Weight.At(i)
+        if reached >= target return i
+        i += 1
+    }
+    0
+}
+
+/// Groups the points around k centers and returns the groups, largest first.
+fn KMeans(points Points, wanted i32, seed u32) col.Vec<PaletteColor> {
+    var result = col.NewVec<PaletteColor>()
+    const n = points.Count()
+    if n == 0 || wanted <= 0 return result
+    const k = num.MinInt(wanted, n)
+    var random = gio.NewRandWithSeed(seed)
+    var centers = seedCenters(points, k, &random)
+    var owner = col.NewVec<i32>()
+    var i = 0
+    while i < n {
+        owner.Push(-1)
+        i += 1
+    }
+    var mass = zeros(k)
+    var round = 0
+    while round < maxIterations() {
+        const moved = assignOwners(points, centers, k, &owner)
+        moveCenters(points, owner, k, &centers, &mass)
+        if !moved { break }
+        round += 1
+    }
+    mergeClose(&centers, &mass, k)
+    var total = 0.0
+    var j = 0
+    while j < k {
+        total += mass.At(j)
+        j += 1
+    }
+    const order = byMass(mass, k)
+    i = 0
+    while i < order.Len() {
+        const center = col.IntAt(order, i)
+        result.Push(PaletteColor {
+            Shade = ColorFromOklab(centers.At(center * 3), centers.At(center * 3 + 1), centers.At(center * 3 + 2), 1.0)
+            Share = mass.At(center) / total
+        })
+        i += 1
+    }
+    result
+}
+
+fn assignOwners(points Points, centers num.Numbers, k i32, &owner col.Vec<i32>) bool {
+    var moved = false
+    var i = 0
+    while i < points.Count() {
+        const j = nearestCenter(points.Lab, i, centers, k)
+        if j != col.IntAt(owner, i) {
+            owner.Put(i, j)
+            moved = true
+        }
+        i += 1
+    }
+    moved
+}
+
+fn moveCenters(points Points, owner col.Vec<i32>, k i32, &centers num.Numbers, &mass num.Numbers) void {
+    var sum = zeros(k * 3)
+    var j = 0
+    while j < k {
+        mass.Set(j, 0.0)
+        j += 1
+    }
+    var i = 0
+    while i < points.Count() {
+        const at = col.IntAt(owner, i)
+        const w = points.Weight.At(i)
+        addAt(&mass, at, w)
+        addAt(&sum, at * 3, points.Lab.At(i * 3) * w)
+        addAt(&sum, at * 3 + 1, points.Lab.At(i * 3 + 1) * w)
+        addAt(&sum, at * 3 + 2, points.Lab.At(i * 3 + 2) * w)
+        i += 1
+    }
+    j = 0
+    while j < k {
+        const m = mass.At(j)
+        if m > 0.0 {
+            centers.Set(j * 3, sum.At(j * 3) / m)
+            centers.Set(j * 3 + 1, sum.At(j * 3 + 1) / m)
+            centers.Set(j * 3 + 2, sum.At(j * 3 + 2) / m)
+        }
+        j += 1
+    }
+}
+
+fn byMass(mass num.Numbers, k i32) col.Vec<i32> {
+    var order = col.NewVec<i32>()
+    var j = 0
+    while j < k {
+        if mass.At(j) > 0.0 { order.Push(j) }
+        j += 1
+    }
+    var a = 1
+    while a < order.Len() {
+        const v = col.IntAt(order, a)
+        var b = a - 1
+        while b >= 0 && mass.At(col.IntAt(order, b)) < mass.At(v) {
+            order.Put(b + 1, col.IntAt(order, b))
+            b -= 1
+        }
+        order.Put(b + 1, v)
+        a += 1
+    }
+    order
+}
+
+fn mergeClose(&centers num.Numbers, &mass num.Numbers, k i32) void {
+    const limit = mergeDistance() * mergeDistance()
+    var a = 0
+    while a < k {
+        var b = a + 1
+        while mass.At(a) > 0.0 && b < k {
+            if mass.At(b) > 0.0 && squaredDistance(centers, a, centers, b) <= limit { mergePair(&centers, &mass, a, b) }
+            b += 1
+        }
+        a += 1
+    }
+}
+
+fn mergePair(&centers num.Numbers, &mass num.Numbers, a i32, b i32) void {
+    const total = mass.At(a) + mass.At(b)
+    var d = 0
+    while d < 3 {
+        const mixed = centers.At(a * 3 + d) * mass.At(a) + centers.At(b * 3 + d) * mass.At(b)
+        centers.Set(a * 3 + d, mixed / total)
+        d += 1
+    }
+    mass.Set(a, total)
+    mass.Set(b, 0.0)
+}
+
+fn PaletteFromPixels(data num.Octets, width i32, height i32, stride i32, count i32) col.Vec<PaletteColor> {
+    KMeans(BinPixels(data, width, height, stride), num.ClampInt(count, minColors(), maxColors()), 7)
+}

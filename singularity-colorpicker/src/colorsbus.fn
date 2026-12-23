@@ -1,0 +1,84 @@
+package main
+
+import sinty
+import sit.gio as gio
+import std.text
+import texts
+
+fn colorsXml() String {
+    "<node><interface name='dev.sinty.ColorPicker1'>" +
+        "<method name='RecentColors'>" +
+        "<arg type='i' name='max' direction='in'/>" +
+        "<arg type='as' name='result' direction='out'/></method>" +
+        "</interface></node>"
+}
+
+fn collabXml() String {
+    "<node><interface name='dev.sinty.Collab.Color1'>" +
+        "<method name='Receive'>" +
+        "<arg type='s' name='title' direction='in'/>" +
+        "<arg type='s' name='payload' direction='in'/>" +
+        "<arg type='s' name='from' direction='in'/></method>" +
+        "<method name='Join'>" +
+        "<arg type='s' name='session' direction='in'/>" +
+        "<arg type='s' name='title' direction='in'/>" +
+        "<arg type='s' name='snapshot' direction='in'/>" +
+        "<arg type='s' name='role' direction='in'/>" +
+        "<arg type='s' name='from' direction='in'/></method>" +
+        "</interface></node>"
+}
+
+/// The objects other applications call, exported while they are held.
+struct ColorObjects {
+    colors own sinty.Export
+    collab own sinty.Export
+}
+
+/// Exports the recent colors and the receiver of colors sent by people nearby.
+fn ExportColorObjects(bus sinty.Bus, emitter sinty.Emitter, colorsCode u64, collabCode u64) Result<ColorObjects, String> {
+    const colors = sinty.ExportCalls(bus, "/dev/sinty/colorpicker/Colors", colorsXml(), "dev.sinty.ColorPicker1", emitter, colorsCode) else error {
+        return .Err(error)
+    }
+    const collab = sinty.ExportCalls(bus, "/dev/sinty/colorpicker/Collab", collabXml(), "dev.sinty.Collab.Color1", emitter, collabCode) else error {
+        return .Err(error)
+    }
+    .Ok(ColorObjects { colors = $colors collab = $collab })
+}
+
+/// The newest saved colors as hex, at least one when there is any.
+fn recentColors(history History, max i32) texts.List {
+    var codes = texts.NewList()
+    const wanted = if max > 1 { max } else { 1 }
+    history.Items.Each(fn(index i32, color Color) void capture(&codes, wanted) {
+        if index < wanted { codes.Append(color.Hex()) }
+    })
+    codes
+}
+
+fn answerColors(call sinty.Call) void {
+    const max = call.Parameters.At(0).Int32()
+    call.Invocation.Return(sinty.VariantTuple1(sinty.VariantStrings(recentColors(NewHistory(historyPath()), max))))
+}
+
+/// The bus name of a GIOErrorEnum value.
+fn fileErrorName(code String) String {
+    "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code" + code
+}
+
+/// Takes a color sent by someone nearby, or refuses a shared session.
+fn answerCollab(host sinty.AppHost, call sinty.Call) void {
+    if call.Invocation.Method != "Receive" {
+        call.Invocation.Fail(fileErrorName("15"), "colors are not shared in a session")
+        return
+    }
+    const payload = call.Parameters.At(1).Text()
+    const from = call.Parameters.At(2).Text()
+    const color = ColorFromHex(gio.StrStrip(payload)) else {
+        call.Invocation.Fail(fileErrorName("35"), "not a color")
+        return
+    }
+    saveColor(color)
+    showPicker(host)
+    showToast(gio.StrdupPrintf(gio.Gettext("%s sent you %s"), [gio.PrintfS(from), gio.PrintfS(color.Hex())]))
+    call.Invocation.ReturnEmpty()
+}

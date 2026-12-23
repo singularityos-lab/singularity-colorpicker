@@ -1,0 +1,431 @@
+package main
+
+import sinty.collections as col
+import sinty.numeric as num
+import sit.gio as gio
+import std.text
+import texts
+
+fn seenHex(code String, kind Deficiency) String { Simulate(hex(code), kind).Hex() }
+
+fn seenRow(code String, protan String, deutan String, tritan String, none String) bool {
+    seenHex(code, .Protanopia) == protan && seenHex(code, .Deuteranopia) == deutan &&
+        seenHex(code, .Tritanopia) == tritan && seenHex(code, .Achromatopsia) == none
+}
+
+test "/vision/reference" {
+    expect(seenRow("#ff0000", "#6d5f00", "#a39000", "#ff000f", "#7f7f7f"))
+    expect(seenRow("#00ff00", "#ffe500", "#efd63a", "#00f7d9", "#dcdcdc"))
+    expect(seenRow("#0000ff", "#0059ff", "#003dfb", "#006b96", "#4c4c4c"))
+    expect(seenRow("#3584e4", "#548ce8", "#347ce2", "#009ba9", "#838383"))
+    expect(seenRow("#e66100", "#887700", "#a89500", "#fd3f53", "#8a8a8a"))
+    expect(seenRow("#2ec27e", "#c0b37a", "#afa682", "#00c1b0", "#ababab"))
+}
+
+test "/vision/matrices" {
+    for kind in AllVisions() {
+        const m = VisionMatrix(kind)
+        expect(near(m[0] + m[1] + m[2], 1.0, 0.000002))
+        expect(near(m[3] + m[4] + m[5], 1.0, 0.000002))
+        expect(near(m[6] + m[7] + m[8], 1.0, 0.000002))
+    }
+    const protan = VisionMatrix(.Protanopia)
+    expect(near(protan[0], 0.152286, 0.000000001))
+    expect(near(protan[1], 1.052583, 0.000000001))
+    expect(near(protan[8], 1.051998, 0.000000001))
+    const deutan = VisionMatrix(.Deuteranopia)
+    expect(near(deutan[0], 0.367322, 0.000000001))
+    expect(near(deutan[4], 0.672501, 0.000000001))
+    const tritan = VisionMatrix(.Tritanopia)
+    expect(near(tritan[0], 1.255528, 0.000000001))
+    expect(near(tritan[7], 0.691367, 0.000000001))
+}
+
+fn within(got i32, want i32, tolerance i32) bool { got - want <= tolerance && want - got <= tolerance }
+
+test "/vision/properties" {
+    var level = 0
+    while level <= 255 {
+        for kind in AllVisions() {
+            const seen = Simulate(Rgb8(level, level, level, 1.0), kind)
+            expect(within(seen.Red8(), level, 1) && within(seen.Green8(), level, 1) && within(seen.Blue8(), level, 1))
+        }
+        level += 15
+    }
+    const tomato = Rgb8(255, 99, 71, 0.5)
+    expect(near(Simulate(tomato, .Protanopia).A, 0.5, 0.000000001))
+    expect(text.Equal(Simulate(tomato, .None).Hex(), tomato.Hex()))
+    var step = 0
+    while step < 216 {
+        const color = Rgb8(step / 36 * 51, step / 6 % 6 * 51, step % 6 * 51, 1.0)
+        const mono = Simulate(color, .Achromatopsia)
+        expect(mono.Red8() == mono.Green8() && mono.Green8() == mono.Blue8())
+        expect(near(mono.Luminance(), color.Luminance(), 0.01))
+        step += 1
+    }
+    const red = hex("#d62828")
+    const green = hex("#3a8a3a")
+    const normal = red.DeltaE(green)
+    expect(Simulate(red, .Protanopia).DeltaE(Simulate(green, .Protanopia)) < normal / 2.0)
+    expect(Simulate(red, .Deuteranopia).DeltaE(Simulate(green, .Deuteranopia)) < normal / 2.0)
+}
+
+fn putPixel(&data num.Octets, color Color, alpha i32) void {
+    data.Push(color.Red8())
+    data.Push(color.Green8())
+    data.Push(color.Blue8())
+    data.Push(alpha)
+}
+
+test "/vision/pixels" {
+    const codes = ["#ff0000", "#00ff00", "#0000ff", "#3584e4", "#e66100", "#2ec27e"]
+    for kind in AllVisions() {
+        var data = num.NewOctets(0)
+        for code in codes { putPixel(&data, hex(code), 200) }
+        SimulatePixels(&data, 3, 2, 12, kind)
+        var at = 0
+        for code in codes {
+            const want = Simulate(hex(code), kind)
+            expect(within(data.At(at), want.Red8(), 1))
+            expect(within(data.At(at + 1), want.Green8(), 1))
+            expect(within(data.At(at + 2), want.Blue8(), 1))
+            expect(data.At(at + 3) == 200)
+            at += 4
+        }
+        expect(DeficiencyFromId(DeficiencyId(kind)) == kind)
+    }
+    expect(DeficiencyFromId("bogus") == Deficiency.None)
+}
+
+fn putMany(&data num.Octets, code String, count i32) void {
+    const color = hex(code)
+    var done = 0
+    while done < count {
+        putPixel(&data, color, 255)
+        done += 1
+    }
+}
+
+fn entryAt(list col.Vec<PaletteColor>, index i32) PaletteColor { col.At(list, index) }
+
+fn isEntry(list col.Vec<PaletteColor>, index i32, code String, share f64) bool {
+    const entry = entryAt(list, index)
+    entry.Shade.Hex() == code && near(entry.Share, share, 0.000000001)
+}
+
+test "/extract/blocks" {
+    var data = num.NewOctets(0)
+    putMany(&data, "#d62828", 500)
+    putMany(&data, "#1d3557", 300)
+    putMany(&data, "#f1faee", 200)
+    const found = PaletteFromPixels(data, 10, 100, 40, 8)
+    expect(found.Len() == 3)
+    expect(isEntry(found, 0, "#d62828", 0.5))
+    expect(isEntry(found, 1, "#1d3557", 0.3))
+    expect(isEntry(found, 2, "#f1faee", 0.2))
+}
+
+fn gradient(width i32, height i32) num.Octets {
+    var data = num.NewOctets(0)
+    var y = 0
+    while y < height {
+        var x = 0
+        while x < width {
+            const l = 0.3 + 0.6 * num.Real(x) / (num.Real(width) - 1.0)
+            putPixel(&data, ColorFromOklch(l, 0.12, 360.0 * num.Real(y) / num.Real(height), 1.0), 255)
+            x += 1
+        }
+        y += 1
+    }
+    data
+}
+
+fn farApart(a Color, b Color) bool {
+    const one = a.ToOklab()
+    const two = b.ToOklab()
+    const dx = one.X - two.X
+    const dy = one.Y - two.Y
+    const dz = one.Z - two.Z
+    num.Sqrt(dx * dx + dy * dy + dz * dz) > 0.015
+}
+
+test "/extract/gradient" {
+    const data = gradient(256, 16)
+    var count = minColors()
+    while count <= maxColors() {
+        const first = PaletteFromPixels(data, 256, 16, 1024, count)
+        const second = PaletteFromPixels(data, 256, 16, 1024, count)
+        expect(first.Len() == count)
+        var sum = 0.0
+        var index = 0
+        while index < first.Len() {
+            const entry = entryAt(first, index)
+            expect(text.Equal(entry.Shade.Hex(), entryAt(second, index).Shade.Hex()))
+            expect(index == 0 || entryAt(first, index - 1).Share >= entry.Share)
+            sum += entry.Share
+            var before = 0
+            while before < index {
+                expect(farApart(entry.Shade, entryAt(first, before).Shade))
+                before += 1
+            }
+            index += 1
+        }
+        expect(near(sum, 1.0, 0.000000001))
+        count += 1
+    }
+    expect(PaletteFromPixels(data, 256, 16, 1024, 40).Len() == maxColors())
+    expect(PaletteFromPixels(data, 256, 16, 1024, 1).Len() == minColors())
+}
+
+test "/extract/edges" {
+    expect(PaletteFromPixels(num.NewOctets(256), 8, 8, 32, 6).Len() == 0)
+    var data = num.NewOctets(0)
+    putMany(&data, "#ff8800", 60)
+    var hidden = 0
+    while hidden < 4 {
+        putPixel(&data, hex("#000000"), 0)
+        hidden += 1
+    }
+    const found = PaletteFromPixels(data, 8, 8, 32, 6)
+    expect(found.Len() == 1)
+    expect(isEntry(found, 0, "#ff8800", 1.0))
+}
+
+fn sampleDocument() PaletteDocument {
+    var document = NewPaletteDocument("Sunset Beach è 𝄞")
+    document.Add(hex("#d62828"), "Red")
+    document.Add(hex("#1d3557"), "Navy à")
+    document.Add(hex("#f1faee"), "Mint")
+    document.Add(hex("#000000"), "Black")
+    document.Add(hex("#fffffe"), "Almost White")
+    document
+}
+
+fn sameColors(a PaletteDocument, b PaletteDocument, names bool) bool {
+    if a.Colors.Len() != b.Colors.Len() return false
+    var index = 0
+    while index < a.Colors.Len() {
+        if hexAt(a.Colors, index) != hexAt(b.Colors, index) return false
+        if names && a.Names.At(index) != b.Names.At(index) return false
+        index += 1
+    }
+    true
+}
+
+fn readBack(result Result<PaletteDocument, String>) PaletteDocument {
+    const document = result else { panic("the palette was not read") }
+    document
+}
+
+test "/export/gpl" {
+    const document = sampleDocument()
+    const written = WriteGpl(document)
+    expect(text.StartsWith(written, "GIMP Palette\nName: Sunset Beach"))
+    expect(text.Contains(written, "214  40  40\tRed\n"))
+    const back = readBack(ReadPalette(textOctets(written), .Gpl))
+    expect(text.Equal(back.Name, document.Name))
+    expect(sameColors(document, back, true))
+    const other = readBack(ReadGpl("GIMP Palette\r\nName: Test\r\nColumns: 4\r\n# a comment\r\n  0 128 255 Ocean Blue\r\n10 20 30\r\n"))
+    expect(text.Equal(other.Name, "Test"))
+    expect(other.Colors.Len() == 2)
+    expect(text.Equal(other.Names.At(0), "Ocean Blue"))
+    expect(text.Equal(hexAt(other.Colors, 1), "#0a141e"))
+    for bad in ["", "Not a palette\n", "GIMP Palette\n300 0 0 x\n", "GIMP Palette\n12 x 3\n"] {
+        expect(ReadGpl(bad).IsErr())
+    }
+}
+
+fn utf16Bytes(value String) i32 {
+    var units = 1
+    for code in text.Chars(value) {
+        units += if u32.From(code) > 65535 { 2 } else { 1 }
+    }
+    units * 2
+}
+
+fn octets(codes [i32]) num.Octets {
+    var data = num.NewOctets(0)
+    var index usize = 0
+    while index < len(codes) {
+        data.Push(codes[index])
+        index += 1
+    }
+    data
+}
+
+test "/export/ase" {
+    const document = sampleDocument()
+    const data = WriteAse(document)
+    const head = octets([65, 83, 69, 70, 0, 1, 0, 0, 0, 0, 0, 7, 192, 1])
+    var at = 0
+    while at < head.Len() {
+        expect(data.At(at) == head.At(at))
+        at += 1
+    }
+    var expected = 12 + 6 + 2 + utf16Bytes(document.Name) + 6
+    var index = 0
+    while index < document.Names.Len() {
+        expected += 6 + 2 + utf16Bytes(document.Names.At(index)) + 4 + 12 + 2
+        index += 1
+    }
+    expect(data.Len() == expected)
+    const back = readBack(ReadPalette(data, .Ase))
+    expect(text.Equal(back.Name, document.Name))
+    expect(sameColors(document, back, true))
+    const hand = readBack(ReadAse(octets([
+        65, 83, 69, 70, 0, 1, 0, 0, 0, 0, 0, 2,
+        0, 1, 0, 0, 0, 26, 0, 3, 0, 82, 0, 100, 0, 0, 82, 71, 66, 32,
+        63, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+        0, 1, 0, 0, 0, 14, 0, 1, 0, 0, 71, 114, 97, 121, 63, 0, 0, 0, 0, 2
+    ])))
+    expect(hand.Colors.Len() == 2)
+    expect(text.Equal(hand.Names.At(0), "Rd"))
+    expect(text.Equal(hexAt(hand.Colors, 0), "#ff0000"))
+    expect(text.Equal(hexAt(hand.Colors, 1), "#808080"))
+    const odd = readBack(ReadAse(octets([
+        65, 83, 69, 70, 0, 1, 0, 0, 0, 0, 0, 1,
+        0, 1, 0, 0, 0, 26, 0, 3, 216, 0, 0, 65, 220, 0, 82, 71, 66, 32,
+        63, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2
+    ])))
+    expect(text.Equal(odd.Names.At(0), "��"))
+    expect(ReadAse(data.Slice(0, data.Len() - 9)).IsErr())
+    expect(ReadAse(textOctets("GIMP")).IsErr())
+}
+
+test "/export/css" {
+    const document = sampleDocument()
+    const css = WriteCss(document)
+    expect(text.StartsWith(css, ":root {\n  --sunset-beach-1: #d62828;\n"))
+    expect(text.EndsWith(css, "}\n"))
+    const back = readBack(ReadPalette(textOctets(css), .Css))
+    expect(sameColors(document, back, false))
+    expect(text.Equal(back.Names.At(0), "sunset-beach-1"))
+    const other = readBack(ReadCss(".x { --brand: rgb(10 20 30); --size: 12px; --accent:#fff }"))
+    expect(other.Colors.Len() == 2)
+    expect(text.Equal(hexAt(other.Colors, 0), "#0a141e"))
+    expect(text.Equal(hexAt(other.Colors, 1), "#ffffff"))
+    expect(text.Equal(Slug("Sunset Beach!"), "sunset-beach"))
+    expect(text.Equal(Slug("2024 photo"), "palette-2024-photo"))
+    expect(text.Equal(Slug("èè"), "palette"))
+    expect(ReadCss("body { color: red; }").IsErr())
+}
+
+test "/export/json" {
+    const document = sampleDocument()
+    const written = WriteJson(document)
+    const packed = texts.Replace(texts.Replace(written, " ", ""), "\n", "")
+    expect(text.Contains(written, document.Name))
+    expect(text.Contains(packed, "\"hex\":\"#d62828\""))
+    expect(text.Contains(packed, "\"rgb\":[214,40,40]"))
+    expect(text.Contains(packed, "\"oklch\":\"oklch("))
+    const back = readBack(ReadPalette(textOctets(written), .Json))
+    expect(text.Equal(back.Name, document.Name))
+    expect(sameColors(document, back, true))
+    const plain = readBack(ReadJson("{\"colors\": [\"#123456\", \"tomato\"]}"))
+    expect(text.Equal(hexAt(plain.Colors, 1), "#ff6347"))
+    for bad in ["[]", "{\"colors\": 3}", "{\"colors\": [\"nope\"]}", "{"] {
+        expect(ReadJson(bad).IsErr())
+    }
+}
+
+test "/export/formats" {
+    for kind in AllPaletteFormats() {
+        expect(PaletteFormatFromId(PaletteFormatId(kind)) == kind)
+        const got = PaletteFormatFromPath("/tmp/My Palette." + gio.AsciiStrup(PaletteFormatId(kind))) else { panic("no format") }
+        expect(got == kind)
+        const back = readBack(ReadPalette(WritePalette(sampleDocument(), kind), kind))
+        expect(sameColors(sampleDocument(), back, kind != PaletteFormat.Css))
+    }
+    expect(PaletteFormatFromPath("palette.txt").IsNone())
+}
+
+/// Checks that a suggestion passes, keeps the hue and is the nearest one.
+fn soundSuggestion(front Color, back Color, target f64) bool {
+    const s = SuggestContrast(front, back, target)
+    if !near(s.Before, ContrastRatio(front.Over(back), back), 0.000000001) return false
+    if s.AlreadyPasses return s.Before >= target && s.Suggested.Hex() == s.Original.Hex()
+    if s.Before >= target return false
+    if !s.Found {
+        return num.Max(ContrastRatio(Black(), s.Other), ContrastRatio(White(), s.Other)) < target + 0.2
+    }
+    const ratio = ContrastRatio(s.Suggested, s.Other)
+    if !near(s.After, ratio, 0.000000001) || ratio < target return false
+    if !s.ChromaKept return true
+    const start = s.Original.ToOklch()
+    const reached = s.Suggested.ToOklch()
+    if !near(reached.Y, start.Y, 0.012) return false
+    if start.Y > 0.05 {
+        const turn = num.Abs(reached.Z - start.Z)
+        if (if turn > 180.0 { 360.0 - turn } else { turn }) > 3.0 return false
+    }
+    nearestLightness(s, start, target)
+}
+
+fn passes(l f64, start Triple, other Color, target f64) bool {
+    ContrastRatio(ColorFromOklch(l, start.Y, start.Z, 1.0), other) >= target
+}
+
+fn nearestLightness(s ContrastSuggestion, start Triple, target f64) bool {
+    const direction = if s.LightnessAfter > start.X { 1.0 } else { -1.0 }
+    const back = s.LightnessAfter - direction * 0.01
+    if (back - start.X) * direction > 0.0 && OklchInGamut(back, start.Y, start.Z) && passes(back, start, s.Other, target) {
+        return false
+    }
+    const mirrored = start.X - (s.LightnessAfter - start.X)
+    if mirrored <= 0.01 || mirrored >= 0.99 || !OklchInGamut(mirrored, start.Y, start.Z) return true
+    const reach = num.Abs(s.LightnessAfter - start.X) - 0.01
+    var t = start.X
+    while num.Abs(t - start.X) < reach && OklchInGamut(t, start.Y, start.Z) {
+        if passes(t, start, s.Other, target) return false
+        t -= direction * 0.002
+    }
+    true
+}
+
+test "/fix/known" {
+    const gray = SuggestContrast(hex("#777777"), White(), ContrastAA())
+    expect(!gray.AlreadyPasses && gray.Found && gray.ChromaKept)
+    expect(text.Equal(gray.Suggested.Hex(), "#767676"))
+    expect(ContrastRatio(gray.Suggested, White()) >= 4.5)
+    expect(ContrastRatio(hex("#777777"), White()) < 4.5)
+    expect(gray.LightnessAfter < gray.LightnessBefore)
+    const pass = SuggestContrast(Black(), White(), ContrastAAA())
+    expect(pass.AlreadyPasses && pass.Found)
+    const light = SuggestContrast(hex("#505050"), hex("#202020"), ContrastAA())
+    expect(light.Found && light.LightnessAfter > light.LightnessBefore)
+    expect(ContrastRatio(light.Suggested, hex("#202020")) >= 4.5)
+    expect(!SuggestContrast(hex("#3584e4"), hex("#777777"), ContrastAAA()).Found)
+    const blue = SuggestContrast(hex("#3584e4"), White(), ContrastAA())
+    expect(blue.Found && blue.ChromaKept)
+    expect(soundSuggestion(hex("#3584e4"), White(), ContrastAA()))
+    const orange = SuggestContrast(hex("#e66100"), White(), ContrastAA())
+    expect(orange.Found && !orange.ChromaKept)
+    expect(ContrastRatio(orange.Suggested, White()) >= 4.5)
+    const before = hex("#e66100").ToOklch()
+    const after = orange.Suggested.ToOklch()
+    expect(near(after.Z, before.Z, 3.0))
+    expect(after.Y < before.Y && after.Y > before.Y * 0.85)
+    expect(RequiredContrast(false, false) == 4.5)
+    expect(RequiredContrast(true, false) == 7.0)
+    expect(RequiredContrast(false, true) == 3.0)
+    expect(RequiredContrast(true, true) == 4.5)
+}
+
+test "/fix/grid" {
+    const fronts = [
+        "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#3584e4", "#e66100", "#2ec27e", "#9141ac", "#888888", "#c0bfbc",
+        "#613583", "#f5c211"
+    ]
+    var found = 0
+    for front in fronts {
+        for back in ["#ffffff", "#000000", "#241f31", "#f6f5f4", "#3584e4", "#ffa348", "#808080"] {
+            for target in [3.0, 4.5, 7.0] {
+                expect(soundSuggestion(hex(front), hex(back), target))
+                const suggestion = SuggestContrast(hex(front), hex(back), target)
+                if suggestion.Found && !suggestion.AlreadyPasses { found += 1 }
+            }
+        }
+    }
+    expect(found > 100)
+    expect(soundSuggestion(Rgb8(53, 132, 228, 0.6), White(), ContrastAA()))
+}

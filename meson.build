@@ -1,35 +1,63 @@
-project('singularity-colorpicker', ['vala', 'c'],
+project('singularity-colorpicker',
   version: '0.1.0',
   meson_version: '>= 0.59.0'
 )
 
 i18n = import('i18n')
-add_project_arguments('-DGETTEXT_PACKAGE="singularity-colorpicker"', language: 'c')
 subdir('po')
 
-gtk_dep  = dependency('sit-1')
-gee_dep  = dependency('gee-0.8')
-json_dep = dependency('json-glib-1.0')
-gio_dep  = dependency('gio-2.0')
-math_dep = meson.get_compiler('c').find_library('m')
+if get_option('legacy_vala')
+  add_languages('vala', 'c')
+  add_project_arguments('-DGETTEXT_PACKAGE="singularity-colorpicker"', language: 'c')
+  gtk_dep  = dependency('sit-1')
+  gee_dep  = dependency('gee-0.8')
+  json_dep = dependency('json-glib-1.0')
+  gio_dep  = dependency('gio-2.0')
+  math_dep = meson.get_compiler('c').find_library('m')
 
-libsingularity_dep = dependency('singularity-1.0',
-  fallback: ['libsingularity', 'libsingularity_dep']
-)
+  libsingularity_dep = dependency('singularity-1.0',
+    fallback: ['libsingularity', 'libsingularity_dep']
+  )
 
-if not meson.is_subproject() and libsingularity_dep.type_name() == 'internal'
-  libsingularity_vapi_dir = join_paths(meson.project_build_root(), 'subprojects', 'libsingularity')
-  add_project_arguments(['--vapidir=' + libsingularity_vapi_dir], language: 'vala')
+  if not meson.is_subproject() and libsingularity_dep.type_name() == 'internal'
+    libsingularity_vapi_dir = join_paths(meson.project_build_root(), 'subprojects', 'libsingularity')
+    add_project_arguments(['--vapidir=' + libsingularity_vapi_dir], language: 'vala')
+  endif
+
+  core = files('legacy/src/color.vala', 'legacy/src/named.vala', 'legacy/src/portal.vala', 'legacy/src/vision.vala',
+    'legacy/src/extract.vala', 'legacy/src/export.vala', 'legacy/src/fix.vala')
+
+  executable('singularity-colorpicker',
+    core + files('legacy/src/wheel.vala', 'legacy/src/image.vala', 'legacy/src/window.vala', 'legacy/src/search.vala',
+      'legacy/src/colors_bus.vala', 'legacy/src/agent_intents.vala', 'legacy/src/app.vala'),
+    dependencies: [gtk_dep, gee_dep, json_dep, gio_dep, math_dep, libsingularity_dep],
+    install: true
+  )
+
+  foreach name : ['color', 'features']
+    test(name, executable('colorpicker-' + name + '-test',
+      core + files('legacy/tests' / name + '_test.vala'),
+      dependencies: [gee_dep, json_dep, gio_dep, math_dep],
+    ))
+  endforeach
+elif get_option('foundation_binary') == ''
+  foundationc = find_program('foundationc')
+  custom_target('singularity-colorpicker',
+    output: 'singularity-colorpicker',
+    command: [foundationc, 'build', meson.current_source_dir() / 'singularity-colorpicker',
+              '--backend', 'llvm', '--native-link', 'sinty-system-core', '-o', '@OUTPUT@'],
+    build_always_stale: true,
+    build_by_default: true,
+    install: true,
+    install_dir: get_option('bindir')
+  )
+else
+  install_data(get_option('foundation_binary'),
+    rename: 'singularity-colorpicker',
+    install_mode: 'rwxr-xr-x',
+    install_dir: get_option('bindir')
+  )
 endif
-
-core = files('src/color.vala', 'src/named.vala', 'src/portal.vala', 'src/vision.vala', 'src/extract.vala',
-  'src/export.vala', 'src/fix.vala')
-
-executable('singularity-colorpicker',
-  core + files('src/wheel.vala', 'src/image.vala', 'src/window.vala', 'src/search.vala', 'src/colors_bus.vala', 'src/agent_intents.vala', 'src/app.vala'),
-  dependencies: [gtk_dep, gee_dep, json_dep, gio_dep, math_dep, libsingularity_dep],
-  install: true
-)
 
 install_data('data/capabilities/dev.sinty.ColorPicker1.ini', 'data/capabilities/dev.sinty.Collab.Color1.ini',
   install_dir: get_option('datadir') / 'singularity' / 'capabilities'
@@ -48,18 +76,6 @@ configure_file(
   configuration: service_conf,
   install_dir: get_option('datadir') / 'dbus-1' / 'services'
 )
-
-color_test = executable('colorpicker-test',
-  core + files('tests/color_test.vala'),
-  dependencies: [gee_dep, json_dep, gio_dep, math_dep],
-)
-test('color', color_test)
-
-features_test = executable('colorpicker-features-test',
-  core + files('tests/features_test.vala'),
-  dependencies: [gee_dep, json_dep, gio_dep, math_dep],
-)
-test('features', features_test)
 
 install_data('data/dev.sinty.colorpicker.desktop',
   install_dir: get_option('datadir') / 'applications'
