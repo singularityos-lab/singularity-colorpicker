@@ -227,6 +227,15 @@ fn clearBox(box sit.Box) void {
     while true {
         const child = box.GetFirstChild() else { break }
         box.Remove(child)
+        sit.ReleaseWidget(child)
+    }
+}
+
+fn clearSwatches(box sit.FlowBox) void {
+    while true {
+        const child = box.GetFirstChild() else { break }
+        box.Remove(child)
+        sit.ReleaseWidget(child)
     }
 }
 
@@ -740,7 +749,10 @@ fn popup(menu sinty.ContextMenu) void {
     const popover = menu.Popover
     discard popover.OnClosed(fn() void capture(popover) {
         discard sit.AddIdle(200, fn() bool capture(popover) {
-            if popover.IsAlive() { popover.Unparent() }
+            if popover.IsAlive() {
+                popover.Unparent()
+                sit.ReleaseWidget(popover)
+            }
             false
         })
     })
@@ -1330,7 +1342,7 @@ fn imagePalette() col.Vec<PaletteColor> {
 fn fillImagePalette() void {
     const window = currentPicker() else { return }
     const parts = window.image
-    parts.swatches.RemoveAll()
+    clearSwatches(parts.swatches)
     if !hasImage() return
     const kind = currentVision()
     const colors = imagePalette()
@@ -1373,18 +1385,31 @@ fn setImage($image LoadedImage) void {
         [gio.PrintfD(i64.From(image.SourceWidth)), gio.PrintfD(i64.From(image.SourceHeight))]
     ))
     var shown Option<LoadedImage> = .Some($image)
-    picker.Edit(fn(&state pickerState) void capture(&shown) { state.image = replace shown with .None })
+    const before = picker.Edit(fn(&state pickerState) Option<LoadedImage> capture(&shown) {
+        const next = replace shown with .None
+        replace state.image with next
+    })
     updateImageView()
+    releaseImage($before)
     window.images.SetVisibleChildName("loaded")
     showView("image")
     updateViewActions()
 }
 
+/// Gives back the textures of an image that is no longer shown.
+fn releaseImage($image Option<LoadedImage>) void {
+    match image {
+        Some(found): found.ReleaseTextures()
+        None: {}
+    }
+}
+
 fn closeImage() void {
     if !hasImage() return
     const window = currentPicker() else { return }
-    picker.Edit(fn(&state pickerState) void { state.image = .None })
+    const before = picker.Edit(fn(&state pickerState) Option<LoadedImage> { replace state.image with .None })
     window.image.picture.UnsetPaintable()
+    releaseImage($before)
     fillImagePalette()
     window.images.SetVisibleChildName("empty")
     discard preferences().SetString("last-image", "")
@@ -1506,7 +1531,10 @@ fn pasteImage() void {
     const window = currentPicker() else { return }
     window.Frame.Window.GetClipboard().ReadTextureAsync(.None, fn(source sit.Clipboard, $result sit.ClipboardReadResult) void {
         match source.ReadTextureFinish($result) {
-            Ok(texture): loadTexture(texture)
+            Ok(texture): {
+                loadTexture(texture)
+                sit.ReleasePaintable(texture)
+            }
             Err(problem): {
                 discard problem
                 pasteImageFile(source)
@@ -1685,7 +1713,7 @@ fn reportError(title String, message String) void {
 fn fillHistory() void {
     const window = currentPicker() else { return }
     const parts = window.history
-    parts.swatches.RemoveAll()
+    clearSwatches(parts.swatches)
     const colors = savedColors()
     colors.Each(fn(index i32, color Color) void capture(parts) {
         discard index

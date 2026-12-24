@@ -39,6 +39,13 @@ struct LoadedImage {
         .Some(made)
     }
 
+    fn ReleaseTextures(self) void {
+        self.textures.Each(fn(key String, texture sit.Texture) void {
+            discard key
+            sit.ReleasePaintable(texture)
+        })
+    }
+
     /// The dominant colors of the image, largest share first.
     fn Palette(&self, count i32) col.Vec<PaletteColor> {
         const key = format.I64(i64.From(count))
@@ -168,7 +175,9 @@ fn LoadImageFile(path String, title String, $done fn($Result<LoadedImage, String
 fn imageOfData(data num.Octets, title String, path String) Result<LoadedImage, String> {
     const raw = data.ToBytes() else { return .Err(gio.Gettext("The file is not an image.")) }
     const texture = sit.NewTextureFromBytes(raw) else { return .Err(gio.Gettext("The file is not an image.")) }
-    imageOfTexture(texture, title, path)
+    const loaded = imageOfTexture(texture, title, path)
+    sit.ReleasePaintable(texture)
+    loaded
 }
 
 /// Takes the pixels of a texture.
