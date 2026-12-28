@@ -224,6 +224,7 @@ fn plainRow(child sit.Widget) sit.ListBoxRow {
 }
 
 fn clearBox(box sit.Box) void {
+    sit.ReleaseChildren(box)
     while true {
         const child = box.GetFirstChild() else { break }
         box.Remove(child)
