@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Color Picker
+Name[es]=Selector de color
+Name[it]=Selettore colori
 Comment=Pick colors from the screen and convert them between formats
+Comment[es]=Toma colores de la pantalla y conviértelos entre formatos
+Comment[it]=Prendi i colori dallo schermo e convertili tra formati
 Exec=singularity-colorpicker
 Icon=dev.sinty.colorpicker
 Terminal=false
@@ -8,9 +12,13 @@ Type=Application
 Categories=Graphics;Utility;
 X-Sinty-FormFactors=desktop;tablet;phone
 Keywords=color;colour;picker;pipette;hex;rgb;palette;contrast;
+Keywords[es]=color;selector;cuentagotas;hexadecimal;rgb;paleta;contraste;
+Keywords[it]=colore;selettore;contagocce;esadecimale;rgb;tavolozza;contrasto;
 StartupWMClass=dev.sinty.colorpicker
 Actions=pick;
 
 [Desktop Action pick]
 Name=Pick from Screen
+Name[es]=Tomar de la pantalla
+Name[it]=Prendi dallo schermo
 Exec=singularity-colorpicker --pick

@@ -1,0 +1,555 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-colorpicker\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%d by %d pixels"
+msgstr "%d per %d pixel"
+
+#, c-format
+msgid "%d color, largest share first. Click a color to copy it."
+msgid_plural "%d colors, largest share first. Click a color to copy it."
+msgstr[0] "%d colore, dal più presente. Fai clic su un colore per copiarlo."
+msgstr[1] "%d colori, dal più presente. Fai clic su un colore per copiarlo."
+
+#, c-format
+msgid "%s (.%s)"
+msgstr "%s (.%s)"
+
+#, c-format
+msgid "%s is not a readable image: %s"
+msgstr "%s non è un'immagine leggibile: %s"
+
+#, c-format
+msgid "%s sent you %s"
+msgstr "%s ti ha inviato %s"
+
+#, c-format
+msgid "%s, click to copy"
+msgstr "%s, fai clic per copiare"
+
+msgid "A hex code, a CSS color such as rgb(), hsl(), lab() or oklch(), or a color name."
+msgstr "Un codice esadecimale, un colore CSS come rgb(), hsl(), lab() o oklch(), o il nome di un colore."
+
+msgid "Achromatopsia"
+msgstr "Acromatopsia"
+
+msgid "Add to History"
+msgstr "Aggiungi alla cronologia"
+
+msgid "Added to history"
+msgstr "Aggiunto alla cronologia"
+
+msgid "Adobe Swatch Exchange"
+msgstr "Adobe Swatch Exchange"
+
+msgid "After"
+msgstr "Dopo"
+
+msgid "Already Passes"
+msgstr "Passa già"
+
+msgid "Analogous"
+msgstr "Analoghi"
+
+msgid "Apply"
+msgstr "Applica"
+
+msgid "Apply Contrast Fix"
+msgstr "Applica la correzione del contrasto"
+
+msgid "Apply Contrast Fix (Ctrl+J)"
+msgstr "Applica la correzione del contrasto (Ctrl+J)"
+
+msgid "Background"
+msgstr "Sfondo"
+
+msgid "Before"
+msgstr "Prima"
+
+msgid "Brightness"
+msgstr "Luminosità"
+
+msgid "CSS Custom Properties"
+msgstr "Proprietà CSS personalizzate"
+
+msgid "Can't Export the Palette"
+msgstr "Impossibile esportare la tavolozza"
+
+msgid "Can't Open the Image"
+msgstr "Impossibile aprire l'immagine"
+
+msgid "Can't Pick a Color"
+msgstr "Impossibile prelevare un colore"
+
+msgid "Can't Use the Image"
+msgstr "Impossibile usare l'immagine"
+
+msgid "Change"
+msgstr "Cambia"
+
+msgid "Choose Background"
+msgstr "Scegli sfondo"
+
+msgid "Choose a photo, a screenshot or any picture"
+msgstr "Scegli una foto, una schermata o un'immagine qualsiasi"
+
+msgid "Clear"
+msgstr "Cancella"
+
+msgid "Clear History?"
+msgstr "Cancellare la cronologia?"
+
+msgid "Clear History…"
+msgstr "Cancella cronologia…"
+
+msgid "Click a value to copy it"
+msgstr "Fai clic su un valore per copiarlo"
+
+msgid "Click anywhere on the screen to take its color"
+msgstr "Fai clic in un punto dello schermo per prenderne il colore"
+
+msgid "Close Image"
+msgstr "Chiudi immagine"
+
+msgid "Close Window"
+msgstr "Chiudi finestra"
+
+#, c-format
+msgid "Close to %s"
+msgstr "Vicino a %s"
+
+msgid "Color"
+msgstr "Colore"
+
+msgid "Color Picker"
+msgstr "Selettore colori"
+
+msgid "Color Vision"
+msgstr "Visione dei colori"
+
+msgid "Colors"
+msgstr "Colori"
+
+msgid "Colors as most people see them"
+msgstr "I colori come li vede la maggior parte delle persone"
+
+msgid "Colors you picked or entered, newest first"
+msgstr "Colori presi o inseriti, dal più recente"
+
+msgid "Complementary"
+msgstr "Complementari"
+
+msgid "Contrast"
+msgstr "Contrasto"
+
+msgid "Contrast Fix"
+msgstr "Correzione del contrasto"
+
+msgid "Contrast Ratio"
+msgstr "Rapporto di contrasto"
+
+#, c-format
+msgid "Contrast fixed: %s"
+msgstr "Contrasto corretto: %s"
+
+#, c-format
+msgid "Contrast with the background as seen with %s"
+msgstr "Contrasto con lo sfondo visto con %s"
+
+#, c-format
+msgid "Copied %s"
+msgstr "Copiato %s"
+
+msgid "Copied the palette as CSS"
+msgstr "Tavolozza copiata come CSS"
+
+msgid "Copy"
+msgstr "Copia"
+
+#, c-format
+msgid "Copy %s"
+msgstr "Copia %s"
+
+msgid "Copy Hex"
+msgstr "Copia esadecimale"
+
+msgid "Copy Hex (Ctrl+Shift+C)"
+msgstr "Copia esadecimale (Ctrl+Maiusc+C)"
+
+msgid "Copy Suggested Color"
+msgstr "Copia il colore suggerito"
+
+msgid "Copy Suggested Color (Ctrl+Shift+J)"
+msgstr "Copia il colore suggerito (Ctrl+Maiusc+J)"
+
+msgid "Copy as CSS"
+msgstr "Copia come CSS"
+
+msgid "Deuteranopia"
+msgstr "Deuteranopia"
+
+msgid "Drag to change the hue and saturation. Arrow keys adjust them too."
+msgstr "Trascina per cambiare tonalità e saturazione. Funzionano anche i tasti freccia."
+
+msgid "Edit"
+msgstr "Modifica"
+
+msgid "Enter a Color"
+msgstr "Inserisci un colore"
+
+msgid "Enter a Color (Ctrl+L)"
+msgstr "Inserisci un colore (Ctrl+L)"
+
+msgid "Enter a Color…"
+msgstr "Inserisci un colore…"
+
+msgid "Export Palette"
+msgstr "Esporta tavolozza"
+
+msgid "Export Palette…"
+msgstr "Esporta tavolozza…"
+
+#, c-format
+msgid "Exported %s"
+msgstr "Esportata %s"
+
+msgid "Fail"
+msgstr "Non passa"
+
+msgid "File"
+msgstr "File"
+
+msgid "For example #3584e4, rgb(53 132 228) or tomato"
+msgstr "Per esempio #3584e4, rgb(53 132 228) o tomato"
+
+msgid "Formats"
+msgstr "Formati"
+
+msgid "GIMP Palette"
+msgstr "Tavolozza GIMP"
+
+msgid "Harmony"
+msgstr "Armonia"
+
+msgid "History"
+msgstr "Cronologia"
+
+msgid "How many dominant colors to take from the image"
+msgstr "Quanti colori dominanti prendere dall'immagine"
+
+msgid "How readable this color is as text on a background, following WCAG 2"
+msgstr "Quanto si legge questo colore come testo su uno sfondo, secondo WCAG 2"
+
+msgid "How this color, its palette and its contrast look with color blindness"
+msgstr "Come appaiono questo colore, la sua tavolozza e il suo contrasto con il daltonismo"
+
+msgid "Image"
+msgstr "Immagine"
+
+msgid "Images"
+msgstr "Immagini"
+
+msgid "JSON"
+msgstr "JSON"
+
+msgid "Large Text"
+msgstr "Testo grande"
+
+msgid "Level"
+msgstr "Livello"
+
+#, c-format
+msgid "Line %d of the palette is not a color."
+msgstr "La riga %d della tavolozza non è un colore."
+
+#, c-format
+msgid "Line %d of the palette is out of range."
+msgstr "La riga %d della tavolozza è fuori dai limiti."
+
+msgid "Name"
+msgstr "Nome"
+
+#, c-format
+msgid "Needs %s"
+msgstr "Serve %s"
+
+msgid "No Color Found"
+msgstr "Nessun colore trovato"
+
+msgid "No blue cones: blues and greens, yellows and pinks merge"
+msgstr "Senza coni blu: blu e verdi, gialli e rosa si confondono"
+
+msgid "No color at all: only lightness is seen"
+msgstr "Nessun colore: si vede solo la luminosità"
+
+msgid "No color custom properties were found."
+msgstr "Nessuna proprietà di colore personalizzata trovata."
+
+msgid "No colors picked."
+msgstr "Nessun colore preso."
+
+msgid "No green cones: reds and greens are hard to tell apart"
+msgstr "Senza coni verdi: rossi e verdi sono difficili da distinguere"
+
+#, c-format
+msgid "No lightness of this color reaches %s here. Change the other color or choose a lower level."
+msgstr "Nessuna luminosità di questo colore arriva a %s qui. Cambia l'altro colore o scegli un livello più basso."
+
+msgid "No red cones: reds look dark and close to greens"
+msgstr "Senza coni rossi: i rossi appaiono scuri e vicini ai verdi"
+
+msgid "Normal Text"
+msgstr "Testo normale"
+
+msgid "Normal text is readable on this background."
+msgstr "Il testo normale si legge su questo sfondo."
+
+msgid "OK"
+msgstr "OK"
+
+msgid "Opacity"
+msgstr "Opacità"
+
+msgid "Open an Image"
+msgstr "Apri un'immagine"
+
+msgid "Open an Image (Ctrl+O)"
+msgstr "Apri un'immagine (Ctrl+O)"
+
+msgid "Open an Image…"
+msgstr "Apri un'immagine…"
+
+msgid "Palette"
+msgstr "Tavolozza"
+
+msgid "Palette from an Image"
+msgstr "Tavolozza da un'immagine"
+
+msgid "Pass"
+msgstr "Passa"
+
+msgid "Paste Color"
+msgstr "Incolla colore"
+
+msgid "Paste an Image"
+msgstr "Incolla un'immagine"
+
+msgid "Pasted Image"
+msgstr "Immagine incollata"
+
+#, c-format
+msgid "Permanently deletes %d saved colors."
+msgstr "Elimina per sempre %d colori salvati."
+
+msgid "Pick Background from Screen"
+msgstr "Prendi lo sfondo dallo schermo"
+
+msgid "Pick a Color"
+msgstr "Preleva un colore"
+
+msgid "Pick a Color (Ctrl+P)"
+msgstr "Prendi un colore (Ctrl+P)"
+
+msgid "Pick a color from the screen"
+msgstr "Prendi un colore dallo schermo"
+
+msgid "Pick any color on your screen and get it as Hex, RGB, HSL, OKLCH and more."
+msgstr "Prendi qualsiasi colore dallo schermo e leggilo in esadecimale, RGB, HSL, OKLCH e altri formati."
+
+msgid "Protanopia"
+msgstr "Protanopia"
+
+msgid "Quit"
+msgstr "Esci"
+
+#, c-format
+msgid "Reaches %s. Lightness %s%% becomes %s%%, hue and chroma stay the same."
+msgstr "Arriva a %s. La luminosità passa da %s%% a %s%%, tonalità e croma restano uguali."
+
+#, c-format
+msgid "Reaches %s. Lightness %s%% becomes %s%%, with less chroma so the color can be shown."
+msgstr "Arriva a %s. La luminosità passa da %s%% a %s%%, con meno croma perché il colore si possa mostrare."
+
+msgid "Remove from History"
+msgstr "Rimuovi dalla cronologia"
+
+msgid "Save Palette to History"
+msgstr "Salva la tavolozza nella cronologia"
+
+msgid "Save to History"
+msgstr "Salva nella cronologia"
+
+msgid "Save to History (Ctrl+Shift+D)"
+msgstr "Salva nella cronologia (Ctrl+Maiusc+D)"
+
+#, c-format
+msgid "Saved %d color to history"
+msgid_plural "Saved %d colors to history"
+msgstr[0] "%d colore salvato nella cronologia"
+msgstr[1] "%d colori salvati nella cronologia"
+
+msgid "See the image and its palette as people with color blindness do"
+msgstr "Vedi l'immagine e la sua tavolozza come chi ha una forma di daltonismo"
+
+msgid "Send to…"
+msgstr "Invia a…"
+
+#, c-format
+msgid "Sent to %s"
+msgstr "Inviato a %s"
+
+msgid "Settings"
+msgstr "Impostazioni"
+
+msgid "Shades"
+msgstr "Tonalità scure"
+
+msgid "Share"
+msgstr "Condividi"
+
+msgid "Share…"
+msgstr "Condividi…"
+
+msgid "Simulate Color Vision"
+msgstr "Simula la visione dei colori"
+
+#, c-format
+msgid "Suggested %s: %s"
+msgstr "Suggerito, %s: %s"
+
+msgid "Swap Contrast Colors"
+msgstr "Scambia i colori del contrasto"
+
+msgid "Swap Text and Background"
+msgstr "Scambia testo e sfondo"
+
+#, c-format
+msgid "Swatches and image show how they look with %s. The hex codes are the real colors."
+msgstr "Campioni e immagine mostrano come appaiono con %s. I codici esadecimali sono i colori reali."
+
+msgid "Take the dominant colors of a picture"
+msgstr "Prendi i colori dominanti di un'immagine"
+
+msgid "Take the dominant colors of a picture, or drop one anywhere in this window."
+msgstr "Prendi i colori dominanti di un'immagine, o trascinane una in questa finestra."
+
+msgid "Text Color"
+msgstr "Colore del testo"
+
+msgid "Text Size"
+msgstr "Dimensione del testo"
+
+msgid "The JSON file does not hold a palette."
+msgstr "Il file JSON non contiene una tavolozza."
+
+msgid "The JSON palette holds a value that is not a color."
+msgstr "La tavolozza JSON contiene un valore che non è un colore."
+
+msgid "The clipboard does not hold a color"
+msgstr "Negli appunti non c'è un colore"
+
+msgid "The clipboard does not hold an image"
+msgstr "Negli appunti non c'è un'immagine"
+
+msgid "The desktop portal did not return a color."
+msgstr "Il portale non ha restituito un colore."
+
+msgid "The desktop portal failed to pick a color."
+msgstr "Il portale non è riuscito a prelevare un colore."
+
+msgid "The desktop portal on this system does not support picking colors."
+msgstr "Il portale di questo sistema non permette di prelevare colori."
+
+msgid "The desktop portal returned an invalid color."
+msgstr "Il portale ha restituito un colore non valido."
+
+msgid "The file is not an image."
+msgstr "Il file non è un'immagine."
+
+msgid "The file is not valid text."
+msgstr "Il file non è testo valido."
+
+msgid "The image is empty."
+msgstr "L'immagine è vuota."
+
+msgid "The nearest color that passes, found by changing only its lightness and keeping its hue and chroma"
+msgstr "Il colore più vicino che passa, ottenuto cambiando solo la luminosità e tenendo tonalità e croma"
+
+msgid "The swatch file has a damaged block."
+msgstr "Il file dei campioni ha un blocco danneggiato."
+
+msgid "The swatch file holds no colors."
+msgstr "Il file dei campioni non contiene colori."
+
+msgid "The swatch file is cut short."
+msgstr "Il file dei campioni è troncato."
+
+msgid "The swatch file uses an unknown color model."
+msgstr "Il file dei campioni usa un modello di colore sconosciuto."
+
+msgid "The text uses the current color"
+msgstr "Il testo usa il colore attuale"
+
+msgid "This is not a GIMP palette."
+msgstr "Questa non è una tavolozza GIMP."
+
+msgid "This is not an Adobe swatch file."
+msgstr "Questo non è un file di campioni Adobe."
+
+#, c-format
+msgid "This pair reaches %s, and %s needs %s."
+msgstr "Questa coppia arriva a %s, e per %s serve %s."
+
+msgid "Tints"
+msgstr "Tonalità chiare"
+
+msgid "Triadic"
+msgstr "Triadici"
+
+msgid "Tritanopia"
+msgstr "Tritanopia"
+
+msgid "Type a hex code, a CSS color or a color name"
+msgstr "Scrivi un codice esadecimale, un colore CSS o il nome di un colore"
+
+msgid "Typical Vision"
+msgstr "Visione tipica"
+
+msgid "Unrecognized color."
+msgstr "Colore non riconosciuto."
+
+msgid "Uppercase Hex"
+msgstr "Esadecimale maiuscolo"
+
+msgid "Use Color"
+msgstr "Usa colore"
+
+msgid "Use This Color"
+msgstr "Usa questo colore"
+
+msgid "Use a picture you copied"
+msgstr "Usa un'immagine che hai copiato"
+
+msgid "Use as Contrast Background"
+msgstr "Usa come sfondo del contrasto"
+
+msgid "View"
+msgstr "Visualizza"
+
+msgid "background"
+msgstr "sfondo"
+
+msgid "for large text"
+msgstr "per testo grande"
+
+msgid "for normal text"
+msgstr "per testo normale"
+
+msgid "text color"
+msgstr "colore del testo"
