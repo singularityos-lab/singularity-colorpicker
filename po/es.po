@@ -553,3 +553,24 @@ msgstr "para texto normal"
 
 msgid "text color"
 msgstr "color del texto"
+
+msgid "Color Copied"
+msgstr "Color copiado"
+
+msgid "Open Color Picker"
+msgstr "Abrir Selector de color"
+
+msgid "Click a color to copy it"
+msgstr "Haz clic en un color para copiarlo"
+
+msgid "Button in the Top Bar"
+msgstr "Botón en la barra superior"
+
+msgid "Pick a color from the top bar of the desktop"
+msgstr "Toma un color desde la barra superior del escritorio"
+
+msgid "Recent Colors"
+msgstr "Colores recientes"
+
+msgid "No colors picked"
+msgstr "Ningún color tomado"
